@@ -75,6 +75,8 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
   let exhausted = !source || typeof source.loadMore !== 'function';
   // True while the current image is pinch-zoomed or panned; blocks paging.
   let zoomActive = false;
+  // Live horizontal drag distance, in px, applied to every slide's transform.
+  let dragOffset = 0;
   /** @type {{close: () => void} | null} */
   let modalHandle = null;
 
@@ -686,46 +688,59 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
 
   // Navigation wiring.
   //
-  // Paging is driven entirely by touch tracking, not by scroll. There is no
-  // scrolling container to read back from, so the browser's scroll anchoring,
-  // snap re-evaluation and programmatic-scroll resets cannot interfere. The
-  // current index only ever changes because we decided to change it.
-  let touchStart = null;
-  let touchAxis = null;
-  let dragOffset = 0;
+  // Paging is driven by Pointer Events — the standard, unified input API
+  // (mouse, touch, pen) — rather than legacy touch events. Positions come from
+  // our own index, never from scroll offsets, so browser scroll anchoring,
+  // snap re-evaluation and scroll resets cannot interfere.
+  let drag = null;
 
-  function beginTouch(event) {
-    if (event.touches.length !== 1) {
-      touchStart = null;
-      return;
-    }
+  function beginPointer(event) {
+    if (!event.isPrimary) return;
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
     if (zoomActive) return;
-    const t = event.touches[0];
-    touchStart = { x: t.clientX, y: t.clientY, time: Date.now(), index };
-    touchAxis = null;
-    dragOffset = 0;
+
+    drag = {
+      id: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      time: Date.now(),
+      axis: null,
+      offset: 0,
+      index,
+    };
+    // Capture so the gesture keeps tracking even if the finger leaves the
+    // element or passes over a child image.
+    try {
+      pager.setPointerCapture(event.pointerId);
+    } catch {
+      /* capture is best-effort */
+    }
   }
 
-  function moveTouch(event) {
-    if (!touchStart || event.touches.length !== 1) return;
-    const t = event.touches[0];
-    const dx = t.clientX - touchStart.x;
-    const dy = t.clientY - touchStart.y;
+  function movePointer(event) {
+    if (!drag || event.pointerId !== drag.id) return;
+    const dx = event.clientX - drag.x;
+    const dy = event.clientY - drag.y;
 
-    if (!touchAxis) {
+    if (!drag.axis) {
       if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
-      touchAxis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
+      drag.axis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
+      // Once we know it is a vertical gesture, let the browser have it back.
+      if (drag.axis === 'y') {
+        releaseCapture();
+        drag = null;
+        return;
+      }
     }
-    if (touchAxis !== 'x') return;
+    if (drag.axis !== 'x') return;
 
     // On the first post, a rightward swipe dismisses the viewer instead of
-    // paging. Move the whole sheet with the finger so it feels native.
+    // paging. Move the whole sheet with the pointer so it feels native.
     if (index === 0 && dx > 0) {
-      dragOffset = dx;
+      drag.offset = dx;
       root.classList.add('is-dragging');
-      root.style.transform = `translateX(${dx}px)`;
+      root.style.transform = `translate3d(${dx}px, 0, 0)`;
       root.style.opacity = String(Math.max(0.35, 1 - dx / Math.max(1, window.innerWidth)));
-      if (event.cancelable) event.preventDefault();
       return;
     }
 
@@ -734,22 +749,31 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     const atEnd = index >= list.length - 1 && dx < 0;
     if (atEnd) offset = dx * 0.32;
 
+    drag.offset = offset;
     dragOffset = offset;
     pager.classList.remove('is-animating');
     layout({ animate: false });
-    if (event.cancelable) event.preventDefault();
   }
 
-  function endTouch() {
-    if (!touchStart) return;
-    const start = touchStart;
-    const dx = dragOffset;
-    const elapsed = Date.now() - start.time;
-    const width = pager.clientWidth || window.innerWidth || 1;
+  function releaseCapture() {
+    if (!drag) return;
+    try {
+      if (pager.hasPointerCapture(drag.id)) pager.releasePointerCapture(drag.id);
+    } catch {
+      /* ignore */
+    }
+  }
 
+  function endPointer(event) {
+    if (!drag || (event && event.pointerId !== drag.id)) return;
+    const state = drag;
+    const dx = state.offset;
+    const elapsed = Date.now() - state.time;
+    const width = pager.clientWidth || window.innerWidth || 1;
     const wasDismissing = root.classList.contains('is-dragging');
-    touchStart = null;
-    touchAxis = null;
+
+    releaseCapture();
+    drag = null;
     dragOffset = 0;
 
     // Treat a fast flick as a deliberate page turn even if it was short.
@@ -759,7 +783,7 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     if (wasDismissing) {
       root.classList.remove('is-dragging');
       root.style.transition = 'transform .22s ease, opacity .22s ease';
-      if (passed && start.index === 0 && dx > 0) {
+      if (passed && state.index === 0 && dx > 0) {
         close();
         return;
       }
@@ -776,19 +800,23 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
       return;
     }
 
-    if (dx < 0 && start.index < list.length - 1) {
-      setIndex(start.index + 1, { animate: true });
-    } else if (dx > 0 && start.index > 0) {
-      setIndex(start.index - 1, { animate: true });
+    if (dx < 0 && state.index < list.length - 1) {
+      setIndex(state.index + 1, { animate: true });
+    } else if (dx > 0 && state.index > 0) {
+      setIndex(state.index - 1, { animate: true });
     } else {
       layout({ animate: true });
     }
   }
 
-  function cancelTouch() {
-    touchStart = null;
-    touchAxis = null;
+  function cancelPointer(event) {
+    if (!drag || (event && event.pointerId !== drag.id)) return;
+    releaseCapture();
+    drag = null;
     dragOffset = 0;
+    root.classList.remove('is-dragging');
+    root.style.transform = '';
+    root.style.opacity = '';
     layout({ animate: true });
   }
 
@@ -801,11 +829,6 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
   window.addEventListener('resize', onViewportChange);
   window.addEventListener('orientationchange', onViewportChange);
   document.addEventListener('fullscreenchange', onViewportChange);
-
-  pager.addEventListener('touchstart', beginTouch, { passive: true });
-  pager.addEventListener('touchmove', moveTouch, { passive: false });
-  pager.addEventListener('touchend', endTouch);
-  pager.addEventListener('touchcancel', cancelTouch);
 
   prevBtn.addEventListener('click', () => setIndex(index - 1));
   nextBtn.addEventListener('click', () => setIndex(index + 1));
@@ -863,10 +886,10 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
   });
 
   // Swipe-right-from-first-slide dismisses, mirroring the OS back gesture.
-  pager.addEventListener('touchstart', beginTouch, { passive: true });
-  pager.addEventListener('touchmove', moveTouch, { passive: false });
-  pager.addEventListener('touchend', endTouch);
-  pager.addEventListener('touchcancel', cancelTouch);
+  pager.addEventListener('pointerdown', beginPointer);
+  pager.addEventListener('pointermove', movePointer);
+  pager.addEventListener('pointerup', endPointer);
+  pager.addEventListener('pointercancel', cancelPointer);
 
   lockBody();
   document.getElementById('overlays').append(root);

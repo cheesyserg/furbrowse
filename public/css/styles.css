@@ -714,8 +714,11 @@ img, video { -webkit-user-drag: none; }
   position: absolute;
   inset: 0;
   /* No scrolling, no snap: slides are positioned by transform, driven by the
-     touch handler. A scrolling container let the browser re-anchor content and
-     reset position behind our back, which was impossible to keep in sync. */
+     pointer handler. A scrolling container let the browser re-anchor content
+     and reset position behind our back, which was impossible to keep in sync.
+     `touch-action: pan-y` leaves vertical scroll to the browser and reserves
+     horizontal drags for paging; `none` on the media stops the image itself
+     from claiming the gesture. */
   overflow: hidden;
   touch-action: pan-y;
   overscroll-behavior: none;
@@ -730,6 +733,7 @@ img, video { -webkit-user-drag: none; }
   align-items: center;
   justify-content: center;
   will-change: transform;
+  touch-action: pan-y;
 }
 
 .viewer-pager.is-animating .slide {
@@ -744,6 +748,9 @@ img, video { -webkit-user-drag: none; }
   align-items: center;
   justify-content: center;
   overflow: hidden;
+  /* Horizontal drags bubble to the pager's pointer handler for paging; only
+     vertical panning is left to the browser. `none` while zoomed hands every
+     gesture to the zoom/pan logic instead. */
   touch-action: pan-y;
   position: relative;
 }

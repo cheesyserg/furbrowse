@@ -8,6 +8,10 @@
 
 - When a reported bug persists after a fix, expects the underlying mechanism to be re-examined and replaced if the approach itself is wrong — not another round of incremental patches to symptoms. Confidence: 0.6
 
+## Code Quality
+
+- Rejects "hacky" workarounds: expects solutions built on standard, compliant web-platform mechanisms (native browser APIs and spec-defined behaviour) rather than hand-rolled tricks or workarounds. Confidence: 0.85
+
 ## Tooling & Deployment
 
 - Deploys web projects as static sites on GitHub Pages — expects no backend, no build-time proxy, and everything to work client-side from a repo subpath. Confidence: 0.6
