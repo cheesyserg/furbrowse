@@ -16,6 +16,7 @@ const DEFAULTS = {
     blacklist: [],
     defaultSearch: '',
     autoplayVideo: false,
+    immersiveView: true,
     hideViewed: false,
     showScores: true,
   },

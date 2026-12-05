@@ -47,6 +47,8 @@ const ICONS = {
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   'zoom-in': '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/><path d="M11 8v6M8 11h6"/>',
   'zoom-out': '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/><path d="M8 11h6"/>',
+  expand: '<path d="M8 3H3v5"/><path d="m3 3 6 6"/><path d="M16 3h5v5"/><path d="m21 3-6 6"/><path d="M8 21H3v-5"/><path d="m3 21 6-6"/><path d="M16 21h5v-5"/><path d="m21 21-6-6"/>',
+  collapse: '<path d="M3 8h5V3"/><path d="m8 8-6-6"/><path d="M21 8h-5V3"/><path d="m16 8 6-6"/><path d="M3 16h5v5"/><path d="m8 16-6 6"/><path d="M21 16h-5v5"/><path d="m16 16 6 6"/>',
   dot: '<circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/>',
 };
 

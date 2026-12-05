@@ -290,6 +290,12 @@ export function settingsView() {
         onchange: (v) => store.setSetting('autoplayVideo', v),
       }),
       switchRow({
+        title: 'Immersive viewer',
+        sub: 'Go fullscreen when opening a post (where the browser allows it)',
+        checked: s.immersiveView,
+        onchange: (v) => store.setSetting('immersiveView', v),
+      }),
+      switchRow({
         title: 'Hide viewed posts',
         sub: 'Filter out posts you have already opened',
         checked: s.hideViewed,

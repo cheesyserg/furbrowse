@@ -657,6 +657,22 @@ img, video { -webkit-user-drag: none; }
 }
 @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
 
+/* Fullscreen: no letterboxing, no rounded frame, no rubber banding. */
+.viewer:fullscreen {
+  inset: 0;
+  width: 100vw;
+  height: 100dvh;
+  background: #000;
+}
+.viewer:fullscreen .media-scroll img,
+.viewer:fullscreen .media-scroll video {
+  max-height: calc(100dvh - calc(var(--chrome-top) + var(--chrome-bottom)) - 24px);
+}
+
+/* While dragging to dismiss, suppress the snap animation. */
+.viewer.is-dragging { animation: none; }
+.viewer.is-dragging .media-scroll { touch-action: none; }
+
 .viewer.hide-chrome .viewer-top,
 .viewer.hide-chrome .viewer-bottom { opacity: 0; pointer-events: none; }
 

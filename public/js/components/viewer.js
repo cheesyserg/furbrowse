@@ -74,6 +74,8 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
   let exhausted = !source || typeof source.loadMore !== 'function';
   /** @type {{close: () => void} | null} */
   let modalHandle = null;
+  // True while show() positions the pager, so the scroll handler stays quiet.
+  let programmaticScroll = false;
 
   const pager = el('div', { class: 'viewer-pager' });
   const top = el('div', { class: 'viewer-top' });
@@ -93,6 +95,27 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     const back = el('button', { class: 'iconbtn', 'aria-label': 'Close', onclick: () => close() }, icon('arrow-left'));
     const idLabel = el('span', { class: 'viewer-id' }, post ? `#${post.id}` : '');
     const spacer = el('div', { class: 'spacer' });
+
+    const fullscreenBtn = el(
+      'button',
+      {
+        class: 'iconbtn',
+        'aria-label': 'Toggle fullscreen',
+        'aria-pressed': document.fullscreenElement ? 'true' : 'false',
+        onclick: () => {
+          if (document.fullscreenElement) {
+            exitImmersive();
+            syncFullscreenButton(fullscreenBtn);
+          } else {
+            enterImmersive();
+            // Reflect the real state once the browser settles.
+            setTimeout(() => syncFullscreenButton(fullscreenBtn), 120);
+          }
+        },
+      },
+      icon('expand')
+    );
+
     const open = el(
       'button',
       {
@@ -105,7 +128,14 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
       },
       icon('external')
     );
-    top.append(back, idLabel, spacer, open);
+    top.append(back, idLabel, spacer, fullscreenBtn, open);
+  }
+
+  function syncFullscreenButton(btn) {
+    const active = !!document.fullscreenElement;
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    const glyph = btn.querySelector('svg');
+    if (glyph) glyph.replaceWith(icon(active ? 'collapse' : 'expand'));
   }
 
   function renderActions() {
@@ -418,31 +448,62 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     if (slides[i]) return slides[i];
     if (!list[i]) return null;
     const built = buildSlide(list[i]);
+    // The pager derives its current position from layout, so slides must sit in
+    // list order. Slides are created lazily (index-1, index, index+1), so the
+    // DOM append order is arbitrary — flex `order` restores the true sequence.
+    built.slide.dataset.index = String(i);
+    built.slide.style.order = String(i);
     slides[i] = built;
     pager.append(built.slide);
     return built;
+  }
+
+  /** Index of the slide currently centred in the pager, read from the DOM. */
+  function currentScrollIndex() {
+    const center = pager.scrollLeft;
+    let best = index;
+    let bestDistance = Infinity;
+    for (const built of slides) {
+      if (!built) continue;
+      const distance = Math.abs(built.slide.offsetLeft - center);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        const parsed = Number(built.slide.dataset.index);
+        if (Number.isFinite(parsed)) best = parsed;
+      }
+    }
+    return best;
   }
 
   function pauseAll() {
     for (const s of slides) if (s && s.videoEl) s.videoEl.pause();
   }
 
-  function setIndex(next) {
+  function setIndex(next, { scroll = true } = {}) {
     const clamped = Math.max(0, Math.min(next, list.length - 1));
     if (clamped === index) return;
     const prev = slides[index];
     if (prev && prev.videoEl) prev.videoEl.pause();
     index = clamped;
-    show();
+    show({ scroll });
   }
 
-  function show() {
+  function show({ scroll = true } = {}) {
     ensureSlide(index);
     ensureSlide(index + 1);
     ensureSlide(index - 1);
     const slide = slides[index];
     if (slide) {
-      pager.scrollLeft = slide.slide.offsetLeft;
+      if (scroll) {
+        // Suppress the scroll handler while we reposition programmatically,
+        // otherwise it re-derives (and corrupts) the index from layout.
+        programmaticScroll = true;
+        pager.scrollLeft = slide.slide.offsetLeft;
+        requestAnimationFrame(() => {
+          pager.scrollLeft = slide.slide.offsetLeft;
+          programmaticScroll = false;
+        });
+      }
       store.markSeen(list[index].id);
     }
     renderTop();
@@ -494,6 +555,7 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     if (closed) return;
     closed = true;
     pauseAll();
+    exitImmersive();
     store.markSeen(list[index]?.id);
     if (root.parentNode) root.remove();
     unlockBody();
@@ -510,6 +572,95 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     root.classList.toggle('hide-chrome');
   }
 
+  /* ---------- Immersive fullscreen ---------- */
+
+  let wasFullscreen = false;
+
+  function enterImmersive() {
+    if (!store.settings.immersiveView) return;
+    // Best-effort: hide the browser chrome where the platform allows it. iOS
+    // Safari refuses for non-video elements, which is fine — the overlay is
+    // already edge-to-edge and the PWA gets a true fullscreen window.
+    try {
+      if (!document.fullscreenElement && root.requestFullscreen) {
+        const result = root.requestFullscreen({ navigationUI: 'hide' });
+        if (result && result.catch) result.catch(() => {});
+        wasFullscreen = true;
+      }
+    } catch {
+      /* unsupported */
+    }
+  }
+
+  function exitImmersive() {
+    try {
+      if (wasFullscreen && document.fullscreenElement) {
+        const result = document.exitFullscreen();
+        if (result && result.catch) result.catch(() => {});
+      }
+    } catch {
+      /* ignore */
+    }
+    wasFullscreen = false;
+  }
+
+  /* ---------- Swipe right to dismiss (iOS-style back) ---------- */
+
+  let drag = null;
+
+  function onDragStart(event) {
+    if (event.touches.length !== 1) return;
+    // Only the first slide can be dismissed by swiping right; otherwise the
+    // pager's own horizontal scroll handles moving to the previous post.
+    if (index > 0 || pager.scrollLeft > 4) return;
+    const touch = event.touches[0];
+    drag = { x: touch.clientX, y: touch.clientY, active: false, offset: 0 };
+  }
+
+  function onDragMove(event) {
+    if (!drag || event.touches.length !== 1) return;
+    const touch = event.touches[0];
+    const dx = touch.clientX - drag.x;
+    const dy = touch.clientY - drag.y;
+
+    if (!drag.active) {
+      // Wait until the gesture is clearly horizontal and rightward.
+      if (Math.abs(dx) < 10) return;
+      if (dx <= 0 || Math.abs(dx) < Math.abs(dy)) {
+        drag = null;
+        return;
+      }
+      drag.active = true;
+      root.classList.add('is-dragging');
+    }
+
+    drag.offset = Math.max(0, dx);
+    const progress = Math.min(1, drag.offset / Math.max(1, window.innerWidth));
+    root.style.transform = `translateX(${drag.offset}px)`;
+    root.style.opacity = String(Math.max(0.4, 1 - progress));
+    if (event.cancelable) event.preventDefault();
+  }
+
+  function onDragEnd() {
+    if (!drag) return;
+    const active = drag.active;
+    const offset = drag.offset;
+    drag = null;
+    root.classList.remove('is-dragging');
+    root.style.transition = 'transform .22s ease, opacity .22s ease';
+
+    if (active && offset > Math.min(110, window.innerWidth * 0.28)) {
+      close();
+      return;
+    }
+    // Snap back.
+    root.style.transform = '';
+    root.style.opacity = '';
+    setTimeout(() => {
+      root.style.transition = '';
+    }, 240);
+  }
+
   function addToList(posts) {
     if (!Array.isArray(posts) || !posts.length) return;
     const filtered = posts.filter(passesFilters);
@@ -521,8 +672,8 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
   pager.addEventListener(
     'scroll',
     () => {
-      if (pager.classList.contains('no-scroll')) return;
-      const i = Math.round(pager.scrollLeft / pager.clientWidth);
+      if (pager.classList.contains('no-scroll') || programmaticScroll) return;
+      const i = currentScrollIndex();
       if (i !== index && i >= 0 && i < list.length) {
         const prev = slides[index];
         if (prev && prev.videoEl) prev.videoEl.pause();
@@ -567,7 +718,10 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
       }
       if (event.key === 'ArrowRight') setIndex(index + 1);
       else if (event.key === 'ArrowLeft') setIndex(index - 1);
-      else if (event.key === 'Escape') {
+      else if (event.key === 'f' || event.key === 'F') {
+        if (document.fullscreenElement) exitImmersive();
+        else enterImmersive();
+      } else if (event.key === 'Escape') {
         const sheets = document.querySelectorAll('.sheet-backdrop');
         if (!sheets.length) close();
       }
@@ -593,10 +747,17 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     lastTap = now;
   });
 
+  // Swipe-right-from-first-slide dismisses, mirroring the OS back gesture.
+  pager.addEventListener('touchstart', onDragStart, { passive: true });
+  pager.addEventListener('touchmove', onDragMove, { passive: false });
+  pager.addEventListener('touchend', onDragEnd);
+  pager.addEventListener('touchcancel', onDragEnd);
+
   lockBody();
   document.getElementById('overlays').append(root);
   // Register with the history-aware modal stack so the back gesture closes it.
   modalHandle = openModal({ destroy: teardown });
+  enterImmersive();
   show();
 
   return {
