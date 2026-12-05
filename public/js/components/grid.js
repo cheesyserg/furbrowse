@@ -224,25 +224,52 @@ export function createGrid({
     grid.innerHTML = '';
     empty.innerHTML = '';
     empty.classList.remove('hidden');
+
+    const retry = () => {
+      empty.classList.add('hidden');
+      error = null;
+      page = 0;
+      done = false;
+      showSkeletons();
+      loadMore();
+    };
+
+    // A Cloudflare human-check can only be cleared in the user's own browser,
+    // so give them the link instead of a useless retry loop.
+    if (err.challenge) {
+      empty.append(
+        el('div', { class: 'emoji', style: { color: 'var(--accent)' } }, icon('shield')),
+        el('h3', {}, 'e926 wants to verify this browser'),
+        el(
+          'p',
+          {},
+          'Cloudflare stopped the request before the app could read it. Open e926.net in this browser, clear the check if one appears, then come back.'
+        ),
+        el(
+          'div',
+          { class: 'row', style: { gap: '10px', justifyContent: 'center', flexWrap: 'wrap', paddingBottom: '8px' } },
+          el(
+            'a',
+            {
+              class: 'btn btn-primary',
+              href: `https://${store.settings.host}/`,
+              target: '_blank',
+              rel: 'noopener noreferrer',
+            },
+            icon('external'),
+            'Open e926.net'
+          ),
+          el('button', { class: 'btn', onclick: retry }, 'I cleared it — retry')
+        )
+      );
+      return;
+    }
+
     empty.append(
       el('div', { class: 'emoji', style: { color: 'var(--red)' } }, icon('alert')),
       el('h3', {}, 'Could not load posts'),
       el('p', {}, err.message || 'Something went wrong.'),
-      el(
-        'button',
-        {
-          class: 'btn btn-primary',
-          onclick: () => {
-            empty.classList.add('hidden');
-            error = null;
-            page = 0;
-            done = false;
-            showSkeletons();
-            loadMore();
-          },
-        },
-        'Try again'
-      )
+      el('button', { class: 'btn btn-primary', onclick: retry }, 'Try again')
     );
   }
 
