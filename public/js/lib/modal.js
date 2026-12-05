@@ -96,6 +96,29 @@ export function modalCount() {
   return stack.length;
 }
 
+/**
+ * Make sure the history stack still has one entry per open overlay.
+ *
+ * Entering fullscreen (or some WebView navigations) can consume a history
+ * entry behind our back. When that happens the back gesture pops an entry that
+ * is no longer ours, and the overlay never closes. Re-push to restore the
+ * one-entry-per-overlay invariant.
+ */
+export function rearmModals() {
+  if (!stack.length) return false;
+  const depth = readDepth();
+  if (depth >= stack.length) return false;
+  try {
+    window.history.pushState(
+      { ...(window.history.state || {}), furbrowseModal: stack.length },
+      ''
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function closeTopModal() {
   const record = stack[stack.length - 1];
   if (record) requestClose(record);

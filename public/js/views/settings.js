@@ -290,8 +290,8 @@ export function settingsView() {
         onchange: (v) => store.setSetting('autoplayVideo', v),
       }),
       switchRow({
-        title: 'Immersive viewer',
-        sub: 'Go fullscreen when opening a post (where the browser allows it)',
+        title: 'Fullscreen button in viewer',
+        sub: 'Show a button to go fullscreen (the F key does the same)',
         checked: s.immersiveView,
         onchange: (v) => store.setSetting('immersiveView', v),
       }),

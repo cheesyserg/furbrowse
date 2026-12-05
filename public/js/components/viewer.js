@@ -99,7 +99,7 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     const fullscreenBtn = el(
       'button',
       {
-        class: 'iconbtn',
+        class: 'iconbtn' + (store.settings.immersiveView ? '' : ' hidden'),
         'aria-label': 'Toggle fullscreen',
         'aria-pressed': document.fullscreenElement ? 'true' : 'false',
         onclick: () => {
@@ -108,8 +108,11 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
             syncFullscreenButton(fullscreenBtn);
           } else {
             enterImmersive();
-            // Reflect the real state once the browser settles.
-            setTimeout(() => syncFullscreenButton(fullscreenBtn), 120);
+            setTimeout(() => {
+              syncFullscreenButton(fullscreenBtn);
+              // Fullscreen relayout can reset the pager; put it back.
+              anchorToIndex();
+            }, 150);
           }
         },
       },
@@ -472,7 +475,24 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
         if (Number.isFinite(parsed)) best = parsed;
       }
     }
-    return best;
+    return { index: best, distance: bestDistance };
+  }
+
+  /**
+   * Re-pin the pager to `index`. Called after anything that can move scrollLeft
+   * behind our back: fullscreen enter/exit, resize, rotation, or the soft
+   * keyboard. Without this the browser's scroll reset silently rewinds the
+   * viewer to the first slide.
+   */
+  function anchorToIndex() {
+    const built = slides[index];
+    if (!built) return;
+    programmaticScroll = true;
+    pager.scrollLeft = built.slide.offsetLeft;
+    requestAnimationFrame(() => {
+      pager.scrollLeft = built.slide.offsetLeft;
+      programmaticScroll = false;
+    });
   }
 
   function pauseAll() {
@@ -485,6 +505,9 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     const prev = slides[index];
     if (prev && prev.videoEl) prev.videoEl.pause();
     index = clamped;
+    // Button/keyboard navigation is intentional: treat it as a gesture so the
+    // resulting scroll is not mistaken for a browser-initiated reset.
+    markGesture();
     show({ scroll });
   }
 
@@ -556,6 +579,9 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     closed = true;
     pauseAll();
     exitImmersive();
+    window.removeEventListener('resize', onViewportChange);
+    window.removeEventListener('orientationchange', onViewportChange);
+    document.removeEventListener('fullscreenchange', onViewportChange);
     store.markSeen(list[index]?.id);
     if (root.parentNode) root.remove();
     unlockBody();
@@ -574,34 +600,37 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
 
   /* ---------- Immersive fullscreen ---------- */
 
-  let wasFullscreen = false;
+  // Never auto-request fullscreen here: entering fullscreen makes the browser
+  // consume a history entry on some platforms, which breaks the back gesture
+  // that closes the viewer. The user asks for it explicitly instead.
+  let immersiveRequested = false;
 
   function enterImmersive() {
-    if (!store.settings.immersiveView) return;
-    // Best-effort: hide the browser chrome where the platform allows it. iOS
-    // Safari refuses for non-video elements, which is fine — the overlay is
-    // already edge-to-edge and the PWA gets a true fullscreen window.
+    if (!root.requestFullscreen) return;
     try {
-      if (!document.fullscreenElement && root.requestFullscreen) {
-        const result = root.requestFullscreen({ navigationUI: 'hide' });
-        if (result && result.catch) result.catch(() => {});
-        wasFullscreen = true;
+      immersiveRequested = true;
+      const result = root.requestFullscreen({ navigationUI: 'hide' });
+      if (result && result.catch) {
+        result.catch(() => {
+          immersiveRequested = false;
+          toast('This browser would not go fullscreen', '', 2000);
+        });
       }
     } catch {
-      /* unsupported */
+      immersiveRequested = false;
     }
   }
 
   function exitImmersive() {
     try {
-      if (wasFullscreen && document.fullscreenElement) {
+      if (document.fullscreenElement) {
         const result = document.exitFullscreen();
         if (result && result.catch) result.catch(() => {});
       }
     } catch {
       /* ignore */
     }
-    wasFullscreen = false;
+    immersiveRequested = false;
   }
 
   /* ---------- Swipe right to dismiss (iOS-style back) ---------- */
@@ -669,11 +698,31 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
   }
 
   // Navigation wiring.
+  //
+  // Only a real user gesture may change the current post. A browser-driven
+  // scroll reset (fullscreen relayout, resize, rotation, keyboard) fires a
+  // scroll event too, and when it lands on slide 0 it is indistinguishable
+  // from a swipe purely by geometry. Tracking gestures separates the two.
+  let lastGestureAt = 0;
+  function markGesture() {
+    lastGestureAt = Date.now();
+  }
+  for (const type of ['touchstart', 'touchmove', 'pointerdown', 'pointermove', 'wheel']) {
+    pager.addEventListener(type, markGesture, { passive: true });
+  }
+
   pager.addEventListener(
     'scroll',
     () => {
       if (pager.classList.contains('no-scroll') || programmaticScroll) return;
-      const i = currentScrollIndex();
+
+      // No gesture in the recent past means we did not cause this scroll.
+      if (Date.now() - lastGestureAt > 700) {
+        anchorToIndex();
+        return;
+      }
+
+      const { index: i } = currentScrollIndex();
       if (i !== index && i >= 0 && i < list.length) {
         const prev = slides[index];
         if (prev && prev.videoEl) prev.videoEl.pause();
@@ -692,6 +741,15 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     },
     { passive: true }
   );
+
+  // Viewport changes are the trigger for the scroll reset above.
+  const onViewportChange = () => {
+    if (closed) return;
+    anchorToIndex();
+  };
+  window.addEventListener('resize', onViewportChange);
+  window.addEventListener('orientationchange', onViewportChange);
+  document.addEventListener('fullscreenchange', onViewportChange);
 
   prevBtn.addEventListener('click', () => setIndex(index - 1));
   nextBtn.addEventListener('click', () => setIndex(index + 1));
@@ -757,7 +815,6 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
   document.getElementById('overlays').append(root);
   // Register with the history-aware modal stack so the back gesture closes it.
   modalHandle = openModal({ destroy: teardown });
-  enterImmersive();
   show();
 
   return {

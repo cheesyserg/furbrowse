@@ -3,7 +3,7 @@ import { store } from './store.js';
 import { app } from './runtime.js';
 import { scopeUrl } from './lib/base.js';
 import { hostLabel } from './lib/query.js';
-import { syncModals, closeAllModals } from './lib/modal.js';
+import { syncModals, closeAllModals, rearmModals } from './lib/modal.js';
 import { detectDesktop, hasAcknowledgedDesktop, acknowledgeDesktop } from './lib/platform.js';
 
 import { homeView } from './views/home.js';
@@ -239,6 +239,12 @@ window.addEventListener('hashchange', () => {
   const route = parseHash();
   if (routeToHash(route) === routeToHash(renderedRoute)) return;
   render(route);
+});
+
+// Fullscreen transitions can swallow the history entry an overlay pushed.
+// Restore it so the back gesture keeps closing the overlay.
+document.addEventListener('fullscreenchange', () => {
+  rearmModals();
 });
 
 /* ---------- Viewer ---------- */
