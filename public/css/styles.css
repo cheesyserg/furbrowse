@@ -654,9 +654,11 @@ img, video { -webkit-user-drag: none; }
   color: #fff;
   display: flex;
   flex-direction: column;
+  /* `overscroll-behavior` is a no-op in Safari (WebKit does not support it),
+     so the actual protection on iOS is that the overlay is `position: fixed`
+     with its own scroll container and the body is locked while it is open.
+     The property is kept for Firefox and Chromium, which do honour it. */
   overscroll-behavior: contain;
-  /* Keep iOS from rubber-banding the page behind the viewer. */
-  overscroll-behavior-x: contain;
   animation: fade 0.16s ease;
 }
 @supports (height: 100dvh) {

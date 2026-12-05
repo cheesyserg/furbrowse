@@ -126,6 +126,7 @@ export function createGrid({
       decoding: 'async',
       alt: '',
       // Tells the browser these tiles are not critical for the first paint.
+      // Firefox and WebKit both honour this hint on <img>.
       fetchpriority: 'low',
     });
     img.src = thumbUrl(post);

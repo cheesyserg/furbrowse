@@ -761,6 +761,8 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     clearInterval(syncTimerId);
     for (const built of slides) destroySlide(built);
     slides.length = 0;
+    document.removeEventListener('mousemove', movePointer);
+    document.removeEventListener('mouseup', endPointer);
     window.removeEventListener('resize', onViewportChange);
     window.removeEventListener('orientationchange', onViewportChange);
     document.removeEventListener('fullscreenchange', onViewportChange);
@@ -824,39 +826,75 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
 
   // Navigation wiring.
   //
-  // Paging is driven by Pointer Events — the standard, unified input API
-  // (mouse, touch, pen) — rather than legacy touch events. Positions come from
-  // our own index, never from scroll offsets, so browser scroll anchoring,
-  // snap re-evaluation and scroll resets cannot interfere.
+  // Gestures are driven by Pointer Events — the standard unified input API —
+  // with a Mouse Event fallback. Some environments (notably automation drivers
+  // and older WebViews) synthesise only mouse events even though Pointer Events
+  // are supported, and relying on a single input family made swiping silently
+  // dead there. Both families normalise into the same handlers, and a short
+  // de-dupe window stops a real pointerdown+ mousedown pair from starting the
+  // gesture twice.
+  //
+  // Positions always come from our own index, never from scroll offsets, so
+  // browser scroll anchoring, snapping and scroll resets cannot interfere.
   let drag = null;
+  let lastBeginAt = 0;
+  const POINTER_AND_MOUSE_GAP = 80; // ms
 
-  function beginPointer(event) {
-    if (!event.isPrimary) return;
-    if (event.pointerType === 'mouse' && event.button !== 0) return;
-    if (zoomActive) return;
-
-    drag = {
-      id: event.pointerId,
+  /** Normalise a PointerEvent or MouseEvent into the fields the gesture uses. */
+  function gesturePoint(event) {
+    const isPointer = typeof event.pointerId === 'number';
+    return {
+      id: isPointer ? event.pointerId : 'mouse',
       x: event.clientX,
       y: event.clientY,
-      time: Date.now(),
+      primary: isPointer ? event.isPrimary !== false : true,
+      type: isPointer ? event.pointerType || 'mouse' : 'mouse',
+      button: event.button || 0,
+      isPointer,
+      source: event,
+    };
+  }
+
+  function beginPointer(rawEvent) {
+    const p = gesturePoint(rawEvent);
+    if (!p.primary) return;
+    if (p.button !== 0) return;
+    if (zoomActive) return;
+
+    // A pointerdown is normally followed by a compatibility mousedown. Ignore
+    // the duplicate so the gesture is not restarted mid-drag.
+    const now = Date.now();
+    if (drag && now - lastBeginAt < POINTER_AND_MOUSE_GAP) return;
+    lastBeginAt = now;
+
+    drag = {
+      id: p.id,
+      x: p.x,
+      y: p.y,
+      time: now,
       axis: null,
       offset: 0,
       index,
+      isPointer: p.isPointer,
     };
     // Capture so the gesture keeps tracking even if the finger leaves the
     // element or passes over a child image.
-    try {
-      pager.setPointerCapture(event.pointerId);
-    } catch {
-      /* capture is best-effort */
+    if (p.isPointer) {
+      try {
+        pager.setPointerCapture(p.id);
+      } catch {
+        /* capture is best-effort */
+      }
     }
   }
 
-  function movePointer(event) {
-    if (!drag || event.pointerId !== drag.id) return;
-    const dx = event.clientX - drag.x;
-    const dy = event.clientY - drag.y;
+  function movePointer(rawEvent) {
+    if (!drag) return;
+    const p = gesturePoint(rawEvent);
+    if (p.id !== drag.id) return;
+
+    const dx = p.x - drag.x;
+    const dy = p.y - drag.y;
 
     if (!drag.axis) {
       if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
@@ -893,7 +931,7 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
   }
 
   function releaseCapture() {
-    if (!drag) return;
+    if (!drag || !drag.isPointer) return;
     try {
       if (pager.hasPointerCapture(drag.id)) pager.releasePointerCapture(drag.id);
     } catch {
@@ -901,8 +939,12 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     }
   }
 
-  function endPointer(event) {
-    if (!drag || (event && event.pointerId !== drag.id)) return;
+  function endPointer(rawEvent) {
+    if (!drag) return;
+    if (rawEvent) {
+      const p = gesturePoint(rawEvent);
+      if (p.id !== drag.id) return;
+    }
     const state = drag;
     const dx = state.offset;
     const elapsed = Date.now() - state.time;
@@ -1025,10 +1067,18 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
   });
 
   // Swipe-right-from-first-slide dismisses, mirroring the OS back gesture.
+  // Pointer events are the primary path; the mouse pair is the documented
+  // compatibility mapping and covers environments that only synthesise those.
   pager.addEventListener('pointerdown', beginPointer);
   pager.addEventListener('pointermove', movePointer);
   pager.addEventListener('pointerup', endPointer);
   pager.addEventListener('pointercancel', cancelPointer);
+
+  pager.addEventListener('mousedown', beginPointer);
+  // mousemove/up on the document so a drag that leaves the pager still ends
+  // cleanly instead of leaving a stuck gesture.
+  document.addEventListener('mousemove', movePointer);
+  document.addEventListener('mouseup', endPointer);
 
   lockBody();
   document.getElementById('overlays').append(root);
