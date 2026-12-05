@@ -1,20 +1,39 @@
-/* FurBrowse service worker — works from any GitHub Pages subpath. */
-const VERSION = 'v3';
-const SHELL_CACHE = `furbrowse-shell-${VERSION}`;
-const MEDIA_CACHE = `furbrowse-media-${VERSION}`;
+/* FurBrowse service worker.
+ *
+ * __BUILD__ is replaced with the deploy's commit SHA by the build step. That is
+ * essential: a service worker only updates when its own bytes change, so a
+ * static version string would pin every client to the first deploy forever.
+ *
+ * Strategy:
+ *   - App shell (HTML/JS/CSS): network-first, cache as offline fallback. Fresh
+ *     code whenever the network is reachable; still usable when it is not.
+ *   - e6 media: cache-first (immutable content-addressed files).
+ *   - API calls: never intercepted.
+ */
+const BUILD = '__BUILD__';
+const SHELL_CACHE = `furbrowse-shell-${BUILD}`;
+const MEDIA_CACHE = 'furbrowse-media-v1';
 const MEDIA_LIMIT = 450;
 
 const scopeUrl = (p) => new URL(p, self.registration.scope).href;
 
+// Everything needed to start the app offline. Individual failures are ignored
+// so one missing optional asset cannot block installation.
 const CORE = [
   './',
   './index.html',
   './css/styles.css',
   './manifest.webmanifest',
-  './icons/icon.svg',
-  './icons/icon-192.png',
-  './icons/icon-512.png',
   './js/app.js',
+  './js/store.js',
+  './js/api.js',
+  './js/ui.js',
+  './js/dtext.js',
+  './js/runtime.js',
+  './js/lib/base.js',
+  './js/lib/modal.js',
+  './js/lib/platform.js',
+  './js/lib/query.js',
 ];
 
 self.addEventListener('install', (event) => {
@@ -26,10 +45,11 @@ self.addEventListener('install', (event) => {
           try {
             await cache.add(new Request(scopeUrl(url), { cache: 'reload' }));
           } catch {
-            /* A missing optional asset should not block install. */
+            /* optional asset */
           }
         })
       );
+      // Take over immediately; the page shows an update prompt.
       await self.skipWaiting();
     })()
   );
@@ -41,7 +61,7 @@ self.addEventListener('activate', (event) => {
       const keys = await caches.keys();
       await Promise.all(
         keys
-          .filter((k) => k.startsWith('furbrowse-') && k !== SHELL_CACHE && k !== MEDIA_CACHE)
+          .filter((k) => k.startsWith('furbrowse-shell-') && k !== SHELL_CACHE)
           .map((k) => caches.delete(k))
       );
       await self.clients.claim();
@@ -49,12 +69,15 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+self.addEventListener('message', (event) => {
+  if (event.data === 'skip-waiting') self.skipWaiting();
+});
+
 async function trimMedia() {
   const cache = await caches.open(MEDIA_CACHE);
   const keys = await cache.keys();
   if (keys.length <= MEDIA_LIMIT) return;
-  const excess = keys.length - MEDIA_LIMIT;
-  for (let i = 0; i < excess; i++) {
+  for (let i = 0; i < keys.length - MEDIA_LIMIT; i++) {
     try {
       await cache.delete(keys[i]);
     } catch {
@@ -63,16 +86,15 @@ async function trimMedia() {
   }
 }
 
-async function cacheFirstMedia(request) {
-  const cache = await caches.open(MEDIA_CACHE);
+async function cacheFirst(request, cacheName) {
+  const cache = await caches.open(cacheName);
   const hit = await cache.match(request);
   if (hit) return hit;
   try {
     const response = await fetch(request);
-    // Opaque responses (status 0) are still cacheable and useful for <img>.
     if (response && (response.ok || response.type === 'opaque')) {
-      await cache.put(request, response.clone());
-      trimMedia();
+      cache.put(request, response.clone()).catch(() => {});
+      if (cacheName === MEDIA_CACHE) trimMedia();
     }
     return response;
   } catch {
@@ -80,26 +102,14 @@ async function cacheFirstMedia(request) {
   }
 }
 
-async function staleWhileRevalidate(request) {
-  const cache = await caches.open(SHELL_CACHE);
-  const hit = await cache.match(request);
-  const network = fetch(request)
-    .then((response) => {
-      if (response && response.ok) cache.put(request, response.clone()).catch(() => {});
-      return response;
-    })
-    .catch(() => hit);
-  return hit || network;
-}
-
-async function networkFirstNavigation(request) {
-  const cache = await caches.open(SHELL_CACHE);
+async function networkFirst(request, cacheName) {
+  const cache = await caches.open(cacheName);
   try {
     const response = await fetch(request);
-    if (response && response.ok) cache.put(scopeUrl('./index.html'), response.clone()).catch(() => {});
+    if (response && response.ok) cache.put(request, response.clone()).catch(() => {});
     return response;
   } catch {
-    return (await cache.match(request)) || (await cache.match(scopeUrl('./index.html'))) || (await cache.match(scopeUrl('./'))) || Response.error();
+    return (await cache.match(request)) || (await cache.match(scopeUrl('./index.html'))) || Response.error();
   }
 }
 
@@ -109,28 +119,24 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url);
 
-  // App navigations.
   if (request.mode === 'navigate') {
-    event.respondWith(networkFirstNavigation(request));
+    event.respondWith(networkFirst(request, SHELL_CACHE));
     return;
   }
 
-  // Media from the e6 CDN.
   if (url.hostname === 'static1.e621.net' || url.hostname === 'static1.e926.net') {
-    if (request.destination === 'image') {
-      event.respondWith(cacheFirstMedia(request));
+    if (request.destination === 'image' || request.destination === 'video') {
+      event.respondWith(cacheFirst(request, MEDIA_CACHE));
     }
     return;
   }
 
-  // Same-origin static assets.
   if (url.origin === self.location.origin) {
     const ext = url.pathname.split('.').pop().toLowerCase();
     if (['css', 'js', 'mjs', 'svg', 'png', 'jpg', 'webp', 'woff2', 'webmanifest'].includes(ext)) {
-      event.respondWith(staleWhileRevalidate(request));
+      // Application code must never be served stale, or a fix can be invisible
+      // for days. Network-first guarantees the deployed version is used.
+      event.respondWith(networkFirst(request, SHELL_CACHE));
     }
-    return;
   }
-
-  // API calls and everything else go straight to the network.
 });

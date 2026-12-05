@@ -4,6 +4,10 @@
 
 - Builds mobile-first UIs that feel native on iOS (e.g. swipe-back gesture support) rather than web-like; when the platform isn't ideal (desktop), prefer a dismissible warning that still lets the user continue over blocking or degrading the experience. Confidence: 0.65
 
+## Workflow & Process
+
+- When a reported bug persists after a fix, expects the underlying mechanism to be re-examined and replaced if the approach itself is wrong — not another round of incremental patches to symptoms. Confidence: 0.6
+
 ## Tooling & Deployment
 
 - Deploys web projects as static sites on GitHub Pages — expects no backend, no build-time proxy, and everything to work client-side from a repo subpath. Confidence: 0.6

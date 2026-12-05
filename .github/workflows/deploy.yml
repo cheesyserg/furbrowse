@@ -24,6 +24,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # The service worker only updates when its own bytes change, so stamp the
+      # commit SHA into it. Without this, clients stay pinned to the first build.
+      - name: Stamp service worker build id
+        run: |
+          BUILD="${GITHUB_SHA::12}"
+          sed -i "s/__BUILD__/${BUILD}/g" public/sw.js
+          echo "Service worker build: ${BUILD}"
+          grep -n "const BUILD" public/sw.js
+
       - name: Upload site
         uses: actions/upload-pages-artifact@v3
         with:

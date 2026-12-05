@@ -316,9 +316,64 @@ if (detectDesktop() && !hasAcknowledgedDesktop()) {
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   window.addEventListener('load', () => {
+    const scope = new URL('.', document.baseURI).pathname;
+
     navigator.serviceWorker
-      .register(scopeUrl('sw.js'), { scope: new URL('.', document.baseURI).pathname })
+      .register(scopeUrl('sw.js'), { scope })
+      .then((registration) => {
+        // A new build is installed and waiting: tell the user, and reload onto
+        // it when they accept. This is what makes updates actually reach them.
+        const promptUpdate = (worker) => {
+          if (!worker) return;
+          toast('A new version of FurBrowse is ready — reload to update', '', 6000);
+          const banner = el(
+            'div',
+            { class: 'install-banner', style: { marginTop: '10px' } },
+            el(
+              'div',
+              { class: 'ib-main' },
+              el('div', { class: 'ib-title' }, 'Update available'),
+              el('div', { class: 'ib-sub' }, 'Reload to get the latest version.')
+            ),
+            el(
+              'button',
+              {
+                class: 'btn btn-primary btn-sm',
+                onclick: () => {
+                  worker.postMessage('skip-waiting');
+                  // controllerchange triggers the reload below.
+                },
+              },
+              'Reload'
+            )
+          );
+          const host = viewEl.querySelector('.view-inner') || viewEl;
+          host.prepend(banner);
+        };
+
+        if (registration.waiting) promptUpdate(registration.waiting);
+
+        registration.addEventListener('updatefound', () => {
+          const worker = registration.installing;
+          if (!worker) return;
+          worker.addEventListener('statechange', () => {
+            if (worker.state === 'installed' && navigator.serviceWorker.controller) {
+              promptUpdate(worker);
+            }
+          });
+        });
+
+        // Ask the browser to check for a new deploy periodically.
+        setInterval(() => registration.update().catch(() => {}), 30 * 60 * 1000);
+      })
       .catch(() => {});
+
+    let refreshing = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (refreshing) return;
+      refreshing = true;
+      location.reload();
+    });
   });
 }
 
