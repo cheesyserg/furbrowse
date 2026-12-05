@@ -1,4 +1,4 @@
-import { el, icon, clear, formatCount, timeAgo, ratingName, toast, lockBody, unlockBody, openSheet } from '../ui.js';
+import { el, icon, clear, formatCount, timeAgo, ratingName, toast, lockBody, unlockBody, openSheet, appendChildren } from '../ui.js';
 import { renderDText } from '../dtext.js';
 import { store } from '../store.js';
 import { api, hasCredentials } from '../api.js';
@@ -73,13 +73,10 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
   let closed = false;
   let loadingMore = false;
   let exhausted = !source || typeof source.loadMore !== 'function';
+  // True while the current image is pinch-zoomed or panned; blocks paging.
+  let zoomActive = false;
   /** @type {{close: () => void} | null} */
   let modalHandle = null;
-  // True while show() positions the pager, so the scroll handler stays quiet.
-  let programmaticScroll = false;
-  // True for the whole reposition window, including iOS's late snap animation.
-  let settling = false;
-  let settleTimer = null;
 
   const pager = el('div', { class: 'viewer-pager' });
   const top = el('div', { class: 'viewer-top' });
@@ -116,8 +113,8 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
             enterImmersive();
             setTimeout(() => {
               syncFullscreenButton(fullscreenBtn);
-              // Fullscreen relayout can reset the pager; put it back.
-              anchorToIndex();
+              // Fullscreen changes the viewport; re-place the slides.
+              layout({ animate: false });
             }, 150);
           }
         },
@@ -151,7 +148,9 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
       },
       icon('external')
     );
-    top.append(back, idLabel, spacer, iOSFullscreenHint, fullscreenBtn, open);
+    // appendChildren skips nullish children; native append() would stringify
+    // a null child into a literal "null" text node.
+    appendChildren(top, [back, idLabel, spacer, iOSFullscreenHint, fullscreenBtn, open]);
   }
 
   function syncFullscreenButton(btn) {
@@ -440,6 +439,10 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     function apply() {
       img.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
       scroll.classList.toggle('zoomed', scale > 1.01);
+      // Paging must not fight a pinch-zoom or a pan of a zoomed image.
+      if (scroll === pager.querySelector('.slide[data-index="' + index + '"] .media-scroll')) {
+        zoomActive = scale > 1.01;
+      }
     }
 
     function clamp() {
@@ -513,115 +516,63 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     if (slides[i]) return slides[i];
     if (!list[i]) return null;
     const built = buildSlide(list[i]);
-    // The pager derives its current position from layout, so slides must sit in
-    // list order. Slides are created lazily (index-1, index, index+1), so the
-    // DOM append order is arbitrary — flex `order` restores the true sequence.
     built.slide.dataset.index = String(i);
-    built.slide.style.order = String(i);
     slides[i] = built;
     pager.append(built.slide);
+    // Place it relative to the current index straight away, so adding a
+    // neighbouring slide never disturbs the ones already on screen.
+    positionSlide(i);
     return built;
   }
 
-  /** Index of the slide currently centred in the pager, read from the DOM. */
-  function currentScrollIndex() {
-    const center = pager.scrollLeft;
-    let best = index;
-    let bestDistance = Infinity;
+  /**
+   * Position one slide relative to the current index.
+   *
+   * Each slide is absolutely positioned and moved by whole viewport widths
+   * (`(i - index) * 100%`). Nothing is derived from the DOM or from scroll
+   * offsets, so inserting a slide is a pure addition: existing slides do not
+   * shift, and the index can never be read back incorrectly.
+   */
+  function positionSlide(i) {
+    const built = slides[i];
+    if (!built) return;
+    const offset = (i - index) * 100;
+    built.slide.style.transform = dragOffset
+      ? `translate3d(calc(${offset}% + ${dragOffset}px), 0, 0)`
+      : `translate3d(${offset}%, 0, 0)`;
+  }
+
+  /** Lay out every live slide; optionally animate the move. */
+  function layout({ animate = false } = {}) {
+    pager.classList.toggle('is-animating', animate);
     for (const built of slides) {
       if (!built) continue;
-      const distance = Math.abs(built.slide.offsetLeft - center);
-      if (distance < bestDistance) {
-        bestDistance = distance;
-        const parsed = Number(built.slide.dataset.index);
-        if (Number.isFinite(parsed)) best = parsed;
-      }
+      positionSlide(Number(built.slide.dataset.index));
     }
-    return { index: best, distance: bestDistance };
-  }
-
-  /**
-   * Re-pin the pager to `index`. Called after anything that can move scrollLeft
-   * behind our back: fullscreen enter/exit, resize, rotation, or the soft
-   * keyboard. Without this the browser's scroll reset silently rewinds the
-   * viewer to the first slide.
-   */
-  function anchorToIndex() {
-    const built = slides[index];
-    if (!built) return;
-    programmaticScroll = true;
-    reposition(built.slide.offsetLeft);
-    requestAnimationFrame(() => {
-      programmaticScroll = false;
-    });
-  }
-
-  /**
-   * Reposition the pager to `left` and keep it there.
-   *
-   * iOS Safari re-evaluates scroll snapping whenever the content changes, and
-   * with `scroll-snap-type: x mandatory` it animates to whichever snap point it
-   * considers current. Inserting a slide while snapped (which happens when you
-   * step to a previous post) can therefore trigger a fast scroll animation to
-   * the start. Snap is disabled for the duration of the move and restored only
-   * once the position has settled, then the target is re-applied to absorb any
-   * late adjustment the browser makes.
-   */
-  function reposition(left) {
-    settling = true;
-    pager.style.scrollSnapType = 'none';
-    pager.scrollLeft = left;
-
-    clearTimeout(settleTimer);
-    settleTimer = setTimeout(() => {
-      if (closed) return;
-      // Correct anything the browser did between our set and now.
-      pager.scrollLeft = left;
-      requestAnimationFrame(() => {
-        if (closed) return;
-        pager.style.scrollSnapType = '';
-        settling = false;
-      });
-    }, 90);
   }
 
   function pauseAll() {
     for (const s of slides) if (s && s.videoEl) s.videoEl.pause();
   }
 
-  function setIndex(next, { scroll = true } = {}) {
+  function setIndex(next, { animate = true } = {}) {
     const clamped = Math.max(0, Math.min(next, list.length - 1));
-    if (clamped === index) return;
+    if (clamped === index) {
+      layout({ animate });
+      return;
+    }
     const prev = slides[index];
     if (prev && prev.videoEl) prev.videoEl.pause();
     index = clamped;
-    // Button/keyboard navigation is intentional: treat it as a gesture so the
-    // resulting scroll is not mistaken for a browser-initiated reset.
-    markGesture();
-    show({ scroll });
+    show({ animate });
   }
 
-  function show({ scroll = true } = {}) {
+  function show({ animate = false } = {}) {
     ensureSlide(index);
     ensureSlide(index + 1);
     ensureSlide(index - 1);
-    const slide = slides[index];
-    if (slide) {
-      // Reposition only after the newly inserted slides have been laid out,
-      // otherwise the offset we read is stale and iOS re-snaps to the start.
-      if (scroll) {
-        const target = slide.slide.offsetLeft;
-        programmaticScroll = true;
-        pager.scrollLeft = target;
-        requestAnimationFrame(() => {
-          if (closed) return;
-          pager.scrollLeft = target;
-          programmaticScroll = false;
-          reposition(target);
-        });
-      }
-      store.markSeen(list[index].id);
-    }
+    layout({ animate });
+    store.markSeen(list[index].id);
     renderTop();
     renderActions();
     renderCounter();
@@ -672,7 +623,6 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     closed = true;
     pauseAll();
     exitImmersive();
-    clearTimeout(settleTimer);
     window.removeEventListener('resize', onViewportChange);
     window.removeEventListener('orientationchange', onViewportChange);
     document.removeEventListener('fullscreenchange', onViewportChange);
@@ -727,63 +677,6 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     immersiveRequested = false;
   }
 
-  /* ---------- Swipe right to dismiss (iOS-style back) ---------- */
-
-  let drag = null;
-
-  function onDragStart(event) {
-    if (event.touches.length !== 1) return;
-    // Only the first slide can be dismissed by swiping right; otherwise the
-    // pager's own horizontal scroll handles moving to the previous post.
-    if (index > 0 || pager.scrollLeft > 4) return;
-    const touch = event.touches[0];
-    drag = { x: touch.clientX, y: touch.clientY, active: false, offset: 0 };
-  }
-
-  function onDragMove(event) {
-    if (!drag || event.touches.length !== 1) return;
-    const touch = event.touches[0];
-    const dx = touch.clientX - drag.x;
-    const dy = touch.clientY - drag.y;
-
-    if (!drag.active) {
-      // Wait until the gesture is clearly horizontal and rightward.
-      if (Math.abs(dx) < 10) return;
-      if (dx <= 0 || Math.abs(dx) < Math.abs(dy)) {
-        drag = null;
-        return;
-      }
-      drag.active = true;
-      root.classList.add('is-dragging');
-    }
-
-    drag.offset = Math.max(0, dx);
-    const progress = Math.min(1, drag.offset / Math.max(1, window.innerWidth));
-    root.style.transform = `translateX(${drag.offset}px)`;
-    root.style.opacity = String(Math.max(0.4, 1 - progress));
-    if (event.cancelable) event.preventDefault();
-  }
-
-  function onDragEnd() {
-    if (!drag) return;
-    const active = drag.active;
-    const offset = drag.offset;
-    drag = null;
-    root.classList.remove('is-dragging');
-    root.style.transition = 'transform .22s ease, opacity .22s ease';
-
-    if (active && offset > Math.min(110, window.innerWidth * 0.28)) {
-      close();
-      return;
-    }
-    // Snap back.
-    root.style.transform = '';
-    root.style.opacity = '';
-    setTimeout(() => {
-      root.style.transition = '';
-    }, 240);
-  }
-
   function addToList(posts) {
     if (!Array.isArray(posts) || !posts.length) return;
     const filtered = posts.filter(passesFilters);
@@ -793,133 +686,126 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
 
   // Navigation wiring.
   //
-  // Only a real user gesture may change the current post. A browser-driven
-  // scroll reset (fullscreen relayout, resize, rotation, keyboard) fires a
-  // scroll event too, and when it lands on slide 0 it is indistinguishable
-  // from a swipe purely by geometry. Tracking gestures separates the two.
-  let lastGestureAt = 0;
-  let gestureActive = false;
-  function markGesture() {
-    lastGestureAt = Date.now();
-  }
-  for (const type of ['touchstart', 'pointerdown', 'wheel']) {
-    pager.addEventListener(
-      type,
-      () => {
-        gestureActive = true;
-        markGesture();
-      },
-      { passive: true }
-    );
-  }
-  for (const type of ['touchmove', 'pointermove']) {
-    pager.addEventListener(
-      type,
-      () => {
-        // A move without a matching start (synthetic events, or a start that
-        // landed on a child) must still count as an active drag, otherwise the
-        // commit path re-anchors mid-gesture and fights the finger.
-        gestureActive = true;
-        markGesture();
-      },
-      { passive: true }
-    );
-  }
-  for (const type of ['touchend', 'touchcancel', 'pointerup', 'pointercancel']) {
-    pager.addEventListener(
-      type,
-      () => {
-        gestureActive = false;
-        markGesture();
-        // The resting position is only meaningful once the finger lifts.
-        scheduleCommit(90);
-      },
-      { passive: true }
-    );
-  }
+  // Paging is driven entirely by touch tracking, not by scroll. There is no
+  // scrolling container to read back from, so the browser's scroll anchoring,
+  // snap re-evaluation and programmatic-scroll resets cannot interfere. The
+  // current index only ever changes because we decided to change it.
+  let touchStart = null;
+  let touchAxis = null;
+  let dragOffset = 0;
 
-  // Commit a paging change only after the scroll has settled.
-  //
-  // A single scroll event is not trustworthy: while a swipe is in progress the
-  // browser may briefly report a different position (content is inserted for the
-  // incoming slide, and iOS re-evaluates snapping and scroll anchoring). Acting
-  // on that intermediate value is what caused the viewer to snap back to the
-  // first post. Waiting for the position to be stable for a moment and then
-  // committing means only the resting position can change the post.
-  let settleCheck = null;
-
-  function commitFromScroll() {
-    // Reschedule rather than drop: these windows are short and transient, and
-    // losing the commit would silently ignore a real swipe.
-    if (programmaticScroll || settling) {
-      scheduleCommit(60);
+  function beginTouch(event) {
+    if (event.touches.length !== 1) {
+      touchStart = null;
       return;
     }
-    if (pager.classList.contains('no-scroll')) return;
-    // A finger is still down: this is an in-progress drag, not a destination.
-    if (gestureActive) return;
+    if (zoomActive) return;
+    const t = event.touches[0];
+    touchStart = { x: t.clientX, y: t.clientY, time: Date.now(), index };
+    touchAxis = null;
+    dragOffset = 0;
+  }
 
-    // Nothing the user did can explain this position, so the browser moved us
-    // (fullscreen relayout, rotation, keyboard). Put it back.
-    if (Date.now() - lastGestureAt > 1200) {
-      anchorToIndex();
+  function moveTouch(event) {
+    if (!touchStart || event.touches.length !== 1) return;
+    const t = event.touches[0];
+    const dx = t.clientX - touchStart.x;
+    const dy = t.clientY - touchStart.y;
+
+    if (!touchAxis) {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      touchAxis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
+    }
+    if (touchAxis !== 'x') return;
+
+    // On the first post, a rightward swipe dismisses the viewer instead of
+    // paging. Move the whole sheet with the finger so it feels native.
+    if (index === 0 && dx > 0) {
+      dragOffset = dx;
+      root.classList.add('is-dragging');
+      root.style.transform = `translateX(${dx}px)`;
+      root.style.opacity = String(Math.max(0.35, 1 - dx / Math.max(1, window.innerWidth)));
+      if (event.cancelable) event.preventDefault();
       return;
     }
 
-    // The finger has lifted, so this is where the user let go. Snap to the
-    // nearest slide, then re-align exactly so the next swipe starts clean.
-    const { index: i, distance } = currentScrollIndex();
-    const incoming = Math.max(0, Math.min(i, list.length - 1));
+    // Resist dragging past the ends, like a native gallery.
+    let offset = dx;
+    const atEnd = index >= list.length - 1 && dx < 0;
+    if (atEnd) offset = dx * 0.32;
 
-    if (incoming !== index) {
-      const prev = slides[index];
-      if (prev && prev.videoEl) prev.videoEl.pause();
-      index = incoming;
-      // Inserting a neighbouring slide shifts the whole row, so the offset we
-      // just read is about to move. Re-anchor afterwards in one frame.
-      ensureSlide(index + 1);
-      ensureSlide(index - 1);
-      const target = slides[index]?.slide.offsetLeft;
-      if (typeof target === 'number') reposition(target);
-      renderTop();
-      renderActions();
-      renderCounter();
-      prevBtn.disabled = index <= 0;
-      nextBtn.disabled = index >= list.length - 1;
-      if (onChange) onChange(index, list[index]);
-      store.markSeen(list[index]?.id);
-      maybeLoadMore();
+    dragOffset = offset;
+    pager.classList.remove('is-animating');
+    layout({ animate: false });
+    if (event.cancelable) event.preventDefault();
+  }
+
+  function endTouch() {
+    if (!touchStart) return;
+    const start = touchStart;
+    const dx = dragOffset;
+    const elapsed = Date.now() - start.time;
+    const width = pager.clientWidth || window.innerWidth || 1;
+
+    const wasDismissing = root.classList.contains('is-dragging');
+    touchStart = null;
+    touchAxis = null;
+    dragOffset = 0;
+
+    // Treat a fast flick as a deliberate page turn even if it was short.
+    const velocity = Math.abs(dx) / Math.max(1, elapsed);
+    const passed = Math.abs(dx) > width * 0.22 || (Math.abs(dx) > 28 && velocity > 0.45);
+
+    if (wasDismissing) {
+      root.classList.remove('is-dragging');
+      root.style.transition = 'transform .22s ease, opacity .22s ease';
+      if (passed && start.index === 0 && dx > 0) {
+        close();
+        return;
+      }
+      root.style.transform = '';
+      root.style.opacity = '';
+      setTimeout(() => {
+        root.style.transition = '';
+      }, 240);
       return;
     }
 
-    if (distance > 2) {
-      const target = slides[index]?.slide.offsetLeft;
-      if (typeof target === 'number') reposition(target);
+    if (!passed) {
+      layout({ animate: true });
+      return;
+    }
+
+    if (dx < 0 && start.index < list.length - 1) {
+      setIndex(start.index + 1, { animate: true });
+    } else if (dx > 0 && start.index > 0) {
+      setIndex(start.index - 1, { animate: true });
+    } else {
+      layout({ animate: true });
     }
   }
 
-  function scheduleCommit(delay = 130) {
-    clearTimeout(settleCheck);
-    settleCheck = setTimeout(commitFromScroll, delay);
+  function cancelTouch() {
+    touchStart = null;
+    touchAxis = null;
+    dragOffset = 0;
+    layout({ animate: true });
   }
 
-  pager.addEventListener(
-    'scroll',
-    () => {
-      if (pager.classList.contains('no-scroll') || programmaticScroll || settling) return;
-      scheduleCommit(130);
-    },
-    { passive: true }
-  );
-
-  // Viewport changes are the trigger for the scroll reset above.
+  // Viewport changes only need a relayout: positions are expressed in
+  // percentages of the slide width, so they stay correct across any resize.
   const onViewportChange = () => {
     if (closed) return;
-    anchorToIndex();
+    layout({ animate: false });
   };
   window.addEventListener('resize', onViewportChange);
   window.addEventListener('orientationchange', onViewportChange);
   document.addEventListener('fullscreenchange', onViewportChange);
+
+  pager.addEventListener('touchstart', beginTouch, { passive: true });
+  pager.addEventListener('touchmove', moveTouch, { passive: false });
+  pager.addEventListener('touchend', endTouch);
+  pager.addEventListener('touchcancel', cancelTouch);
 
   prevBtn.addEventListener('click', () => setIndex(index - 1));
   nextBtn.addEventListener('click', () => setIndex(index + 1));
@@ -977,10 +863,10 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
   });
 
   // Swipe-right-from-first-slide dismisses, mirroring the OS back gesture.
-  pager.addEventListener('touchstart', onDragStart, { passive: true });
-  pager.addEventListener('touchmove', onDragMove, { passive: false });
-  pager.addEventListener('touchend', onDragEnd);
-  pager.addEventListener('touchcancel', onDragEnd);
+  pager.addEventListener('touchstart', beginTouch, { passive: true });
+  pager.addEventListener('touchmove', moveTouch, { passive: false });
+  pager.addEventListener('touchend', endTouch);
+  pager.addEventListener('touchcancel', cancelTouch);
 
   lockBody();
   document.getElementById('overlays').append(root);
