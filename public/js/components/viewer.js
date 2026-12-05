@@ -3,6 +3,7 @@ import { renderDText } from '../dtext.js';
 import { store } from '../store.js';
 import { api, hasCredentials } from '../api.js';
 import { hostBase } from '../lib/query.js';
+import { openModal } from '../lib/modal.js';
 import { app } from '../runtime.js';
 import { passesFilters } from './grid.js';
 
@@ -71,6 +72,8 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
   let closed = false;
   let loadingMore = false;
   let exhausted = !source || typeof source.loadMore !== 'function';
+  /** @type {{close: () => void} | null} */
+  let modalHandle = null;
 
   const pager = el('div', { class: 'viewer-pager' });
   const top = el('div', { class: 'viewer-top' });
@@ -486,7 +489,8 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     renderCounter();
   }
 
-  function close() {
+  // Teardown only: never touches history, because the modal stack owns it.
+  function teardown() {
     if (closed) return;
     closed = true;
     pauseAll();
@@ -494,6 +498,12 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     if (root.parentNode) root.remove();
     unlockBody();
     if (onClose) onClose({ index, original, current: list[index], changed: index !== original });
+  }
+
+  function close() {
+    if (closed) return;
+    if (modalHandle) modalHandle.close();
+    else teardown();
   }
 
   function toggleChrome() {
@@ -536,9 +546,9 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
   nextBtn.addEventListener('click', () => setIndex(index + 1));
 
   // Refresh slide content when the same item is edited elsewhere (rare, but cheap).
-  const syncTimer = setInterval(() => {
+  const syncTimerId = setInterval(() => {
     if (closed) {
-      clearInterval(syncTimer);
+      clearInterval(syncTimerId);
       return;
     }
     if (source) syncFromSource();
@@ -585,6 +595,8 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
 
   lockBody();
   document.getElementById('overlays').append(root);
+  // Register with the history-aware modal stack so the back gesture closes it.
+  modalHandle = openModal({ destroy: teardown });
   show();
 
   return {

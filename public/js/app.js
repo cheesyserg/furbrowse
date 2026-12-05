@@ -1,8 +1,10 @@
-import { el, icon, clear, toast } from './ui.js';
+import { el, icon, clear, toast, lockBody, unlockBody } from './ui.js';
 import { store } from './store.js';
 import { app } from './runtime.js';
 import { scopeUrl } from './lib/base.js';
 import { hostLabel } from './lib/query.js';
+import { syncModals, closeAllModals } from './lib/modal.js';
+import { detectDesktop, hasAcknowledgedDesktop, acknowledgeDesktop } from './lib/platform.js';
 
 import { homeView } from './views/home.js';
 import { searchView } from './views/search.js';
@@ -36,8 +38,8 @@ const tabbar = document.getElementById('tabbar');
 
 let currentView = null;
 let currentName = 'home';
+let renderedRoute = { name: 'home', params: {} };
 let headerState = { title: 'FurBrowse', subtitle: '', back: false, actions: [], brand: false };
-let history = [];
 
 /* ---------- Theme ---------- */
 
@@ -109,7 +111,7 @@ function renderTabs() {
           class: 'tab' + (active ? ' active' : ''),
           type: 'button',
           'aria-label': tab.label,
-          onclick: () => app.navigate({ name: tab.name }),
+          onclick: () => goToTab(tab.name),
         },
         icon(tab.ic),
         el('span', {}, tab.label)
@@ -149,11 +151,11 @@ function routeToHash({ name, params }) {
   return `#${name}${suffix ? '?' + suffix : ''}`;
 }
 
-function navigate(route, { historyMode = 'push' } = {}) {
+function navigate(route, { replace = false } = {}) {
   const next = { name: route.name, params: { ...(route.params || {}) } };
   if (!VIEWS[next.name]) next.name = 'home';
   const hash = routeToHash(next);
-  if (historyMode === 'replace') {
+  if (replace) {
     location.replace(hash);
   } else if (location.hash !== hash) {
     location.hash = hash;
@@ -162,11 +164,15 @@ function navigate(route, { historyMode = 'push' } = {}) {
   }
 }
 
+/** The tab bar: switch views without stacking history. */
+function goToTab(name) {
+  navigate({ name, params: {} }, { replace: true });
+}
+
+/** Header back button: pop a route, or fall back to Home. */
 function back() {
-  if (history.length > 1) history.pop();
-  const previous = history[history.length - 1];
-  if (previous) navigate(previous, { historyMode: 'replace' });
-  else navigate(DEFAULT_ROUTE, { historyMode: 'replace' });
+  if (window.history.length > 1) window.history.back();
+  else goToTab('home');
 }
 
 function render(route) {
@@ -178,6 +184,7 @@ function render(route) {
     }
   }
   currentView = null;
+  renderedRoute = route;
   currentName = route.name;
   clear(viewEl);
   headerState = { title: 'FurBrowse', subtitle: hostLabel(), back: false, actions: [], brand: false };
@@ -219,12 +226,18 @@ function render(route) {
   }
 }
 
+// Any history pop (back gesture, back button, iOS edge swipe) first closes the
+// topmost overlay; only then does the underlying route change.
+window.addEventListener('popstate', () => {
+  if (syncModals()) return;
+  render(parseHash());
+});
+
 window.addEventListener('hashchange', () => {
+  // popstate already handled this navigation.
+  if (syncModals()) return;
   const route = parseHash();
-  const last = history[history.length - 1];
-  const lastKey = last ? routeToHash(last) : '';
-  if (lastKey !== routeToHash(route)) history.push(route);
-  if (history.length > 40) history.shift();
+  if (routeToHash(route) === routeToHash(renderedRoute)) return;
   render(route);
 });
 
@@ -259,20 +272,39 @@ app.openSinglePost = async function openSinglePost(id) {
   }
 };
 
-app.navigate = (route) => navigate(route);
+/**
+ * Navigate to a route from inside the app. Any open overlay is dismissed first,
+ * so a tag tap from the info sheet does not leave it stranded on top.
+ */
+app.navigate = async (route) => {
+  await closeAllModals();
+  navigate(route);
+};
 
 /* ---------- Boot ---------- */
 
 app.applyTheme();
 renderTabs();
 
+// Seed a single base history entry. Using replaceState (not location.replace)
+// rewrites the current entry in place, so the very first back gesture leaves
+// the app instead of stepping onto a duplicate "about:blank" history entry.
 const initial = parseHash();
-history = [initial];
-if (!location.hash) location.replace(routeToHash(DEFAULT_ROUTE));
+try {
+  window.history.replaceState(
+    { ...(window.history.state || {}), furbrowseModal: 0 },
+    '',
+    location.pathname + location.search + routeToHash(initial)
+  );
+} catch {
+  /* ignore */
+}
 render(initial);
 
-// Let the tab bar drive history back nicely.
-window.addEventListener('popstate', () => {});
+// A desktop visitor gets one dismissible heads-up; the app stays fully usable.
+if (detectDesktop() && !hasAcknowledgedDesktop()) {
+  setTimeout(showDesktopNotice, 600);
+}
 
 /* ---------- Service worker ---------- */
 
@@ -331,6 +363,58 @@ window.addEventListener('appinstalled', () => {
   app.deferredPrompt = null;
 });
 
+/* ---------- Desktop notice ---------- */
+
+function showDesktopNotice() {
+  const backdrop = el('div', { class: 'sheet-backdrop center' });
+  const sheet = el('div', { class: 'sheet desktop-notice', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'desktop-notice-title' });
+
+  const dismiss = () => {
+    acknowledgeDesktop();
+    backdrop.style.animation = 'fade .15s ease reverse';
+    setTimeout(() => backdrop.remove(), 140);
+    unlockBody();
+  };
+
+  sheet.append(
+    el('div', { class: 'sheet-grip' }, el('span')),
+    el(
+      'div',
+      { class: 'dn-body' },
+      el('div', { class: 'dn-icon' }, icon('grid')),
+      el('h2', { id: 'desktop-notice-title' }, 'Optimized for phones'),
+      el(
+        'p',
+        {},
+        'FurBrowse is built for touch: swipe between posts, pinch to zoom, pull to load more. On a desktop it still works — a mouse, keyboard arrows, and the scroll wheel all do the expected thing.'
+      ),
+      el(
+        'ul',
+        { class: 'dn-list' },
+        el('li', {}, el('kbd', {}, '←'), ' ', el('kbd', {}, '→'), ' to move between posts'),
+        el('li', {}, el('kbd', {}, 'Esc'), ' to close the viewer or a sheet'),
+        el('li', {}, el('kbd', {}, '/'), ' to jump to search'),
+        el('li', {}, 'Ctrl/⌘ + scroll to zoom the image')
+      ),
+      el(
+        'div',
+        { class: 'dn-actions' },
+        el('button', { class: 'btn btn-primary grow', onclick: dismiss }, 'Continue anyway')
+      ),
+      el('p', { class: 'dn-hint' }, 'You can resize the window down to phone width for the intended layout.')
+    )
+  );
+
+  backdrop.append(sheet);
+  backdrop.addEventListener('click', (event) => {
+    if (event.target === backdrop) dismiss();
+  });
+  document.getElementById('overlays').append(backdrop);
+  lockBody();
+  // Not history-tracked: this is an FYI, not a navigation.
+  setTimeout(() => sheet.querySelector('.btn')?.focus(), 60);
+}
+
 /* ---------- Connectivity ---------- */
 
 window.addEventListener('offline', () => {
@@ -346,6 +430,6 @@ document.addEventListener('keydown', (event) => {
   if (event.target.closest('input, textarea, select')) return;
   if (event.key === '/') {
     event.preventDefault();
-    navigate({ name: 'search' });
+    app.navigate({ name: 'search' });
   }
 });

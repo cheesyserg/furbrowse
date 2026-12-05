@@ -1,3 +1,5 @@
+import { openModal } from './lib/modal.js';
+
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const ICONS = {
@@ -187,7 +189,7 @@ export function isSheetOpen() {
 document.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape' || !openSheets.length) return;
   event.preventDefault();
-  openSheets[openSheets.length - 1]();
+  openSheets[openSheets.length - 1].requestClose();
 });
 
 export function openSheet({ title = '', body = null, center = false, className = '' } = {}) {
@@ -202,37 +204,50 @@ export function openSheet({ title = '', body = null, center = false, className =
   backdrop.append(sheet);
 
   let closed = false;
-  function close() {
+  let handle = null;
+
+  // Actual DOM teardown; history is managed by the modal stack.
+  function teardown() {
     if (closed) return;
     closed = true;
-    const idx = openSheets.indexOf(close);
+    const idx = openSheets.indexOf(controller);
     if (idx >= 0) openSheets.splice(idx, 1);
     backdrop.style.animation = 'fade .15s ease reverse';
     setTimeout(() => backdrop.remove(), 140);
     unlockBody();
   }
 
-  closeBtn.addEventListener('click', close);
-  backdrop.addEventListener('click', (event) => {
-    if (event.target === backdrop) close();
-  });
-
-  if (typeof body === 'function') body(bodyEl, close);
-  else if (body) bodyEl.append(body);
-
-  document.getElementById('overlays').append(backdrop);
-  openSheets.push(close);
-  lockBody();
-
-  return {
+  const controller = {
     root: backdrop,
     sheet,
     body: bodyEl,
-    close,
+    close: () => {
+      if (handle) handle.close();
+      else teardown();
+    },
+    requestClose: () => {
+      if (handle) handle.close();
+      else teardown();
+    },
     setTitle(value) {
       titleEl.textContent = value;
     },
   };
+
+  closeBtn.addEventListener('click', () => controller.requestClose());
+  backdrop.addEventListener('click', (event) => {
+    if (event.target === backdrop) controller.requestClose();
+  });
+
+  if (typeof body === 'function') body(bodyEl, () => controller.requestClose());
+  else if (body) bodyEl.append(body);
+
+  document.getElementById('overlays').append(backdrop);
+  openSheets.push(controller);
+  lockBody();
+  handle = openModal({ destroy: teardown });
+
+  return controller;
 }
 
 export function confirmDialog({ title = 'Are you sure?', message = '', confirmText = 'Confirm', cancelText = 'Cancel', danger = false } = {}) {

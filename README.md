@@ -20,6 +20,9 @@ works equally well on GitHub Pages, Netlify, Cloudflare Pages, or any static hos
 - **Blacklist & rating filters**, thumbnail/media quality options, autoplay, "hide viewed"
 - **Dark / light / system theme**, adjustable column count
 - **Offline-friendly PWA** — installable, service-worker cached shell + media, remembered view history
+- **Native-feeling back navigation** — the viewer and every sheet push a history entry, so the Android
+  back button and iOS Safari's edge-swipe close the topmost overlay instead of leaving the app
+- **Desktop notice** — a one-time, dismissible heads-up that the layout targets phones, with keyboard tips
 - **Settings backup** — export/import your data as JSON
 - **Your API key never leaves your device** — the browser talks to the e926/e621 API directly
   (their CORS policy is open), so nothing is proxied through a third-party server.

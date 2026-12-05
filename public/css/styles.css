@@ -648,7 +648,12 @@ img, video { -webkit-user-drag: none; }
   display: flex;
   flex-direction: column;
   overscroll-behavior: contain;
+  /* Keep iOS from rubber-banding the page behind the viewer. */
+  overscroll-behavior-x: contain;
   animation: fade 0.16s ease;
+}
+@supports (height: 100dvh) {
+  .viewer { height: 100dvh; }
 }
 @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
 
@@ -699,6 +704,7 @@ img, video { -webkit-user-drag: none; }
   scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
   touch-action: pan-x;
+  overscroll-behavior-x: contain;
 }
 .viewer-pager::-webkit-scrollbar { display: none; }
 .viewer-pager.no-scroll { overflow-x: hidden; }
@@ -1161,6 +1167,70 @@ img, video { -webkit-user-drag: none; }
 .toast.success { border-color: color-mix(in srgb, var(--green) 55%, transparent); }
 @keyframes toastIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
 
+/* ---------- Desktop notice ---------- */
+
+.desktop-notice .dn-body {
+  padding: 4px 24px 26px;
+  text-align: left;
+}
+.desktop-notice .dn-icon {
+  width: 46px;
+  height: 46px;
+  border-radius: 13px;
+  display: grid;
+  place-items: center;
+  margin-bottom: 14px;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, var(--bg-elev-2));
+}
+.desktop-notice .dn-icon svg { width: 24px; height: 24px; }
+.desktop-notice h2 {
+  margin: 0 0 8px;
+  font-size: 20px;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+}
+.desktop-notice p {
+  margin: 0 0 14px;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text-dim);
+}
+.desktop-notice .dn-list {
+  margin: 0 0 20px;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  font-size: 13.5px;
+  color: var(--text-dim);
+}
+.desktop-notice .dn-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.desktop-notice kbd {
+  font-family: var(--font);
+  font-size: 11.5px;
+  font-weight: 700;
+  min-width: 24px;
+  text-align: center;
+  padding: 3px 7px;
+  border-radius: 7px;
+  background: var(--bg-elev-2);
+  border: 1px solid var(--border-strong);
+  border-bottom-width: 2px;
+  color: var(--text);
+}
+.desktop-notice .dn-actions { display: flex; gap: 10px; }
+.desktop-notice .dn-hint {
+  margin: 14px 0 0;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
 /* ---------- Utility ---------- */
 
 .row { display: flex; align-items: center; gap: 8px; }
@@ -1245,6 +1315,15 @@ img, video { -webkit-user-drag: none; }
 .pool-card .pc-sub { font-size: 12px; color: var(--text-faint); }
 
 /* ---------- Responsive ---------- */
+
+/* Hover is meaningless on touch; only light up tiles when a real pointer exists. */
+@media (hover: hover) and (pointer: fine) {
+  .tile:hover img { transform: scale(1.04); }
+  .tile img { transition: opacity 0.25s, transform 0.25s; }
+  .list-item:hover, .pool-card:hover { background: var(--bg-elev-2); }
+  .viewer-nav { opacity: 0.55; }
+  .viewer:hover .viewer-nav:not(:disabled) { opacity: 0.95; }
+}
 
 @media (min-width: 560px) {
   .post-grid { --cols: 3; }
