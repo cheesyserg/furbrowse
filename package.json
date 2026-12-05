@@ -1,0 +1,15 @@
+{
+  "name": "furbrowse",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A mobile-first, e926.net-compatible booru browser PWA inspired by The Wolf's Stash. Deploys as a static site.",
+  "license": "GPL-3.0-or-later",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "dev": "node server.mjs"
+  }
+}

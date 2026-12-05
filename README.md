@@ -1,1 +1,76 @@
-# furbrowse
+# FurBrowse
+
+A fast, mobile-first web app for browsing **e926.net** and **e621.net** — an unofficial
+web take on *The Wolf's Stash*.
+
+Everything runs in the browser and it deploys as a plain static site (no backend), so it
+works equally well on GitHub Pages, Netlify, Cloudflare Pages, or any static host.
+
+## Features
+
+- **Infinite-scrolling post grid** with rating dots, score badges, and "new since last visit" markers
+- **Full-screen viewer** — swipe between posts, pinch/double-tap to zoom, video playback, next/prev buttons
+- **Vote & favorite** posts (with your own API key)
+- **Comments** — read and post comments with DText rendering
+- **Tag browser** — categorized tags (artist / character / copyright / species / general…), tap any tag to search it
+- **Pool & comic support** — browse pools and read them in order in the viewer
+- **Popular feed** — today / week / month, plus a random-post button
+- **Search** — live tag autocomplete, removable filter chips, saved searches with custom names, search history
+- **Favorites & saved searches** in the Saved tab
+- **Blacklist & rating filters**, thumbnail/media quality options, autoplay, "hide viewed"
+- **Dark / light / system theme**, adjustable column count
+- **Offline-friendly PWA** — installable, service-worker cached shell + media, remembered view history
+- **Settings backup** — export/import your data as JSON
+- **Your API key never leaves your device** — the browser talks to the e926/e621 API directly
+  (their CORS policy is open), so nothing is proxied through a third-party server.
+
+## Quick start (local)
+
+```bash
+npm start          # serves ./public at http://localhost:8080
+```
+
+The app is static; the tiny Node server only exists because browsers refuse to load ES
+modules over `file://`. You can also serve `public/` with any static server, e.g.
+`npx serve public`.
+
+## Deploying to GitHub Pages
+
+The deployable site is everything inside **`public/`**.
+
+1. Push this repository to GitHub.
+2. In **Settings → Pages**, set **Source** to **GitHub Actions** (recommended — the included
+   workflow deploys on every push), or set the source to your `main` branch's `/public` folder.
+3. If you use **GitHub Actions**, the workflow in `.github/workflows/deploy.yml` builds and
+   publishes `public/` automatically.
+
+All asset URLs are relative (`./css/…`, `./js/…`) and the router is hash-based (`/#search/dragon`),
+so the app works from a project subpath like `https://you.github.io/furbrowse/` without any
+configuration. Storage is namespaced by path, so several Pages projects on one domain won't
+clobber each other.
+
+## Staying logged in (optional)
+
+Voting, favoriting and commenting need an e926/e621 account:
+
+1. Open **More → Account** in the app.
+2. Enter your **username** and an **API key** (from `https://e926.net/api_keys`).
+
+The key is stored in `localStorage` on your device and sent only to e926/e621.
+
+Browse safe content on e926 by default; switch the host to **e621** in Settings for the full
+site (explicit content is gated behind an age confirmation and rating filters).
+
+## Notes
+
+- If e926 shows a **Cloudflare "human check"** (common with VPNs or automated browsers), open
+  `https://e926.net` in the same browser, complete the check, and retry. The app detects this
+  and tells you instead of failing silently.
+- Saving files uses the browser's normal download flow. Because the media CDN doesn't allow
+  cross-origin reads, downloads open the original in a new tab (long-press / right-click to save).
+- This is an unofficial client. All content belongs to its respective creators; please respect
+  e926/e621's [terms of service](https://e926.net/static/terms_of_service) and API rate limits.
+
+## License
+
+GPL-3.0-or-later — see [LICENSE](LICENSE).
