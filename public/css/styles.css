@@ -456,6 +456,13 @@ img, video { -webkit-user-drag: none; }
   display: block;
   width: 100%;
   isolation: isolate;
+  /* Off-screen tiles skip style, layout and paint entirely while keeping their
+     box in the grid, so the scrollbar stays stable. `contain-intrinsic-size`
+     gives the box a placeholder height for tiles not yet rendered, which keeps
+     scroll position from jumping. This is what keeps a 500-tile grid cheap. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 180px;
+  contain: layout paint style;
 }
 .tile img {
   width: 100%;
@@ -732,12 +739,20 @@ img, video { -webkit-user-drag: none; }
   display: flex;
   align-items: center;
   justify-content: center;
-  will-change: transform;
   touch-action: pan-y;
+  /* No blanket `will-change: transform` here: promoting every mounted slide to
+     its own compositing layer costs GPU memory for tiles that are usually
+     off-screen. The pager promotes only while a move is in flight. */
 }
 
 .viewer-pager.is-animating .slide {
   transition: transform 0.26s cubic-bezier(0.22, 0.8, 0.28, 1);
+  will-change: transform;
+}
+
+/* While dragging, the two adjacent slides are the ones that must stay smooth. */
+.viewer-pager.is-dragging .slide {
+  will-change: transform;
 }
 .viewer-pager::-webkit-scrollbar { display: none; }
 
@@ -760,10 +775,14 @@ img, video { -webkit-user-drag: none; }
   inset: -30px;
   background-position: center;
   background-size: cover;
-  filter: blur(36px) brightness(0.42) saturate(1.25);
+  /* `filter: blur()` on a large element is one of the most expensive things a
+     page can composite, especially in WebKit. The source is now the ~14 KB
+     preview, scaled up, so a cheaper blur radius reads the same. */
+  filter: blur(24px) brightness(0.42) saturate(1.25);
   transform: scale(1.15);
   opacity: 0.85;
   pointer-events: none;
+  will-change: auto;
 }
 .media-scroll.zoomed { touch-action: none; }
 .media-scroll img,

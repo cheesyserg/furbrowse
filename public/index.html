@@ -13,6 +13,30 @@
   <link rel="apple-mobile-web-app-capable" content="yes">
   <link rel="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <link rel="stylesheet" href="css/styles.css">
+  <!--
+    ES modules are fetched as a dependency waterfall: the browser only discovers
+    js/app.js's imports after parsing it. Declaring the graph here lets every
+    module download in parallel with the entry point, which removes several
+    round trips on a cold load. `modulepreload` is the standard mechanism.
+  -->
+  <link rel="modulepreload" href="js/app.js">
+  <link rel="modulepreload" href="js/store.js">
+  <link rel="modulepreload" href="js/api.js">
+  <link rel="modulepreload" href="js/ui.js">
+  <link rel="modulepreload" href="js/dtext.js">
+  <link rel="modulepreload" href="js/runtime.js">
+  <link rel="modulepreload" href="js/lib/base.js">
+  <link rel="modulepreload" href="js/lib/modal.js">
+  <link rel="modulepreload" href="js/lib/platform.js">
+  <link rel="modulepreload" href="js/lib/query.js">
+  <link rel="modulepreload" href="js/components/grid.js">
+  <link rel="modulepreload" href="js/components/viewer.js">
+  <link rel="modulepreload" href="js/views/home.js">
+  <link rel="modulepreload" href="js/views/search.js">
+  <link rel="modulepreload" href="js/views/explore.js">
+  <link rel="modulepreload" href="js/views/bookmarks.js">
+  <link rel="modulepreload" href="js/views/pools.js">
+  <link rel="modulepreload" href="js/views/settings.js">
 </head>
 <body>
   <div id="app">

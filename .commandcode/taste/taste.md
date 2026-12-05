@@ -7,6 +7,7 @@
 ## Workflow & Process
 
 - When a reported bug persists after a fix, expects the underlying mechanism to be re-examined and replaced if the approach itself is wrong — not another round of incremental patches to symptoms. Confidence: 0.6
+- Judges web features by cross-browser parity: working in Chrome is not "done" — behaviour must hold on iOS Safari (WebKit) too, and a Safari-only failure is treated as a real defect. Confidence: 0.6
 
 ## Code Quality
 

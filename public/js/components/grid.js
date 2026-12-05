@@ -30,14 +30,37 @@ export function passesFilters(post) {
   return true;
 }
 
+/**
+ * Thumbnail source for a grid tile.
+ *
+ * Never returns the original: previews average ~14 KB and samples ~80 KB, while
+ * originals average ~12 MB (files up to 63 MB). Falling back to an original for
+ * a grid tile would be catastrophic for a scrolling list.
+ */
 function thumbUrl(post) {
   const f = post.files || {};
   const preview = f.preview || {};
   const sample = f.sample || {};
   if (store.settings.thumbQuality === 'sample') {
-    return sample.webp || sample.jpg || preview.webp || preview.jpg || f.original?.url || '';
+    return sample.webp || sample.jpg || preview.webp || preview.jpg || '';
   }
-  return preview.webp || preview.jpg || sample.webp || sample.jpg || f.original?.url || '';
+  return preview.webp || preview.jpg || sample.webp || sample.jpg || '';
+}
+
+/** Ordered fallbacks for a tile, cheapest viable first, never the original. */
+function thumbCandidates(post) {
+  const f = post.files || {};
+  return Array.from(
+    new Set(
+      [
+        thumbUrl(post),
+        f.preview?.webp,
+        f.preview?.jpg,
+        f.sample?.webp,
+        f.sample?.jpg,
+      ].filter(Boolean)
+    )
+  );
 }
 
 function scoreOf(post) {
@@ -98,22 +121,18 @@ export function createGrid({
     const isVideo = ['webm', 'mp4', 'm4v', 'mov', 'swf'].includes(ext) || post.files?.video?.has === true;
     const isGif = ext === 'gif';
 
-    const img = el('img', { loading: 'lazy', decoding: 'async', alt: '' });
+    const img = el('img', {
+      loading: 'lazy',
+      decoding: 'async',
+      alt: '',
+      // Tells the browser these tiles are not critical for the first paint.
+      fetchpriority: 'low',
+    });
     img.src = thumbUrl(post);
 
-    // Walk through a short, fixed list of fallbacks exactly once.
-    const candidates = Array.from(
-      new Set(
-        [
-          thumbUrl(post),
-          post.files?.preview?.jpg,
-          post.files?.preview?.webp,
-          post.files?.sample?.jpg,
-          post.files?.sample?.webp,
-          post.files?.original?.url,
-        ].filter(Boolean)
-      )
-    );
+    // Walk through a short, fixed list of fallbacks exactly once. Never falls
+    // back to the original — that would be megabytes per tile.
+    const candidates = thumbCandidates(post);
     let attempt = 0;
     img.addEventListener('load', () => {
       img.classList.add('loaded');

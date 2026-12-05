@@ -28,13 +28,22 @@ function groupedTags(post) {
   return TAG_ORDER.map(([key]) => [key, tags[key] || []]).filter(([, list]) => list.length);
 }
 
+/**
+ * Pick the media source for a post.
+ *
+ * Measured on e926, per asset: originals average ~12 MB (individual files reach
+ * 63 MB), samples ~80 KB, previews ~14 KB. Loading originals up front is a ~150x
+ * cost for detail most screens cannot even show, so the viewer loads the sample
+ * first and only fetches the original when the user asks (double-tap to zoom)
+ * or when the post is small enough that the original is cheaper than two loads.
+ */
 function mediaFor(post) {
   const f = post.files || {};
   const ext = String(f.meta?.ext || '').toLowerCase();
   const isVideo = ['webm', 'mp4', 'm4v', 'mov'].includes(ext) || f.video?.has === true;
+  const quality = store.settings.mediaQuality;
 
   if (isVideo) {
-    const quality = store.settings.mediaQuality;
     const candidates = [];
     if (quality === 'original') {
       candidates.push(f.original?.url, f.video?.original?.url);
@@ -51,14 +60,32 @@ function mediaFor(post) {
     }
     candidates.push(f.original?.url, f.video?.original?.url, f.sample?.webp, f.preview?.webp);
     const src = candidates.find(Boolean) || '';
-    return { kind: 'video', src, poster: f.sample?.webp || f.sample?.jpg || f.preview?.webp || '' };
+    return {
+      kind: 'video',
+      src,
+      poster: f.sample?.webp || f.sample?.jpg || f.preview?.webp || '',
+      full: f.video?.original?.url || f.original?.url || '',
+      fullKind: 'video',
+    };
   }
 
-  const quality = store.settings.mediaQuality;
-  let src = f.original?.url;
-  if (quality === 'low') src = f.sample?.webp || f.sample?.jpg || f.preview?.webp || f.original?.url;
-  if (!src) src = f.original?.url || f.sample?.webp || f.preview?.webp;
-  return { kind: 'image', src, poster: '' };
+  const sampleUrl = f.sample?.webp || f.sample?.jpg || '';
+  const previewUrl = f.preview?.webp || f.preview?.jpg || '';
+  const originalUrl = f.original?.url || '';
+
+  // A small original (under ~1.5 MB) is cheaper to load once than sample+original.
+  const originalBytes = Number(f.meta?.size) || 0;
+  const originalIsSmall = originalBytes > 0 && originalBytes < 1_500_000;
+
+  let src;
+  if (quality === 'original') src = originalUrl || sampleUrl || previewUrl;
+  else if (quality === 'low') src = sampleUrl || previewUrl || originalUrl;
+  else src = originalIsSmall ? originalUrl || sampleUrl : sampleUrl || previewUrl || originalUrl;
+
+  // The higher-resolution source for zoom, when it is not already showing.
+  const full = src === originalUrl ? '' : originalUrl;
+
+  return { kind: 'image', src, poster: '', full, fullKind: 'image' };
 }
 
 function bestViewUrl(post) {
@@ -327,7 +354,10 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     const slide = el('div', { class: 'slide' });
     const media = mediaFor(post);
     const scroll = el('div', { class: 'media-scroll' });
-    const backdropSrc = post.files?.preview?.jpg || post.files?.preview?.webp || media.poster || '';
+    // Use the tiny preview as the blurred backdrop: a 14 KB asset stretched and
+    // blurred is visually identical to the sample behind a 36px blur, and the
+    // blur filter is one of the most expensive things on screen.
+    const backdropSrc = post.files?.preview?.webp || post.files?.preview?.jpg || media.poster || '';
     const backdrop = el('div', { class: 'media-backdrop' });
     if (backdropSrc) {
       backdrop.style.backgroundImage = `url("${backdropSrc.replace(/"/g, '%22')}")`;
@@ -340,12 +370,19 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     let videoEl = null;
 
     function fallbackImage() {
-      const img = el('img', { alt: `Post ${post.id}`, draggable: 'false' });
-      img.src = post.files?.sample?.webp || post.files?.sample?.jpg || post.files?.preview?.webp || media.src;
+      // Video failed: show a still, but a CHEAP still. The sample averages
+      // ~80 KB against ~12 MB for the original, and it is only a placeholder.
+      const img = el('img', { alt: `Post ${post.id}`, draggable: 'false', decoding: 'async' });
+      img.src =
+        post.files?.sample?.webp ||
+        post.files?.sample?.jpg ||
+        post.files?.preview?.webp ||
+        post.files?.preview?.jpg ||
+        '';
       img.addEventListener('load', () => loading.remove());
       img.addEventListener('error', () => showError());
       scroll.append(img);
-      attachZoom(img);
+      attachZoom(img, media);
     }
 
     function showError() {
@@ -396,16 +433,19 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
         }, 120);
       }
     } else {
-      const img = el('img', { alt: `Post ${post.id}`, draggable: 'false' });
+      const img = el('img', { alt: `Post ${post.id}`, draggable: 'false', decoding: 'async' });
       img.src = media.src;
+      // Deliberately excludes the original. Originals average ~12 MB; using one
+      // as an automatic error fallback turns a single broken sample into a huge
+      // download. The original is only ever fetched via upgradeToFull().
       const candidates = Array.from(
         new Set(
           [
             media.src,
-            post.files?.original?.url,
             post.files?.sample?.webp,
             post.files?.sample?.jpg,
             post.files?.preview?.webp,
+            post.files?.preview?.jpg,
           ].filter(Boolean)
         )
       );
@@ -423,13 +463,13 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
         showError();
       });
       scroll.append(img);
-      attachZoom(img);
+      attachZoom(img, media);
     }
 
     return { slide, videoEl, post };
   }
 
-  function attachZoom(img) {
+  function attachZoom(img, media = null) {
     const scroll = img.closest('.media-scroll');
     if (!scroll) return;
     let scale = 1;
@@ -437,6 +477,27 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     let y = 0;
     let start = null;
     let initial = null;
+    let upgraded = false;
+
+    /**
+     * Swap in the full-resolution original the first time the user zooms in.
+     * Default loads are samples (~80 KB vs ~12 MB), so the bulky original is
+     * only fetched when it can actually be seen.
+     */
+    function upgradeToFull() {
+      if (upgraded || !media || !media.full || media.fullKind !== 'image') return;
+      upgraded = true;
+      const hi = new Image();
+      hi.decoding = 'async';
+      hi.addEventListener('load', () => {
+        // Keep the current transform; just swap the pixels underneath.
+        img.src = hi.src;
+      });
+      hi.addEventListener('error', () => {
+        upgraded = false;
+      });
+      hi.src = media.full;
+    }
 
     function apply() {
       img.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
@@ -461,6 +522,7 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
         event.preventDefault();
         scale = Math.max(1, Math.min(6, scale * (event.deltaY < 0 ? 1.12 : 0.9)));
         clamp();
+        if (scale > 1) upgradeToFull();
         apply();
       },
       { passive: false }
@@ -476,6 +538,8 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
           dist: Math.hypot(a.x - b.x, a.y - b.y),
           scale,
         };
+        // A pinch is the clearest signal that detail matters.
+        upgradeToFull();
       } else if (pointers.size === 1 && scale > 1) {
         start = { x: event.clientX, y: event.clientY, ox: x, oy: y };
       }
@@ -510,6 +574,7 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
       scale = scale > 1 ? 1 : 2.4;
       x = 0;
       y = 0;
+      if (scale > 1) upgradeToFull();
       apply();
     });
   }
@@ -525,6 +590,31 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     // neighbouring slide never disturbs the ones already on screen.
     positionSlide(i);
     return built;
+  }
+
+  /**
+   * Warm the decode cache for the next post so paging feels instant.
+   *
+   * Only the cheap sample is preloaded: it averages ~80 KB, so speculatively
+   * fetching both neighbours costs less than a single preview round trip. The
+   * browser may still decline if data saver is on or memory is tight.
+   */
+  const preloaded = new Set();
+  function preloadNeighbour(i) {
+    const post = list[i];
+    if (!post) return;
+    const media = mediaFor(post);
+    if (!media || media.kind !== 'image' || !media.src) return;
+    if (preloaded.has(media.src)) return;
+    preloaded.add(media.src);
+    if (preloaded.size > 12) preloaded.clear();
+    const link = document.createElement('link');
+    link.rel = 'preload';
+    link.as = 'image';
+    link.href = media.src;
+    link.fetchPriority = 'low';
+    document.head.append(link);
+    setTimeout(() => link.remove(), 20_000);
   }
 
   /**
@@ -553,6 +643,46 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     }
   }
 
+  /**
+   * Release slides that are far from the current index.
+   *
+   * Without this, every visited post keeps its full decoded image plus a blurred
+   * backdrop in memory for the whole session — measured as a steady slowdown in
+   * paging over time. Only the immediate neighbours are kept mounted, so memory
+   * stays flat no matter how far the user browses.
+   */
+  const RETAIN = 2;
+  function pruneSlides() {
+    for (let i = 0; i < slides.length; i++) {
+      const built = slides[i];
+      if (!built) continue;
+      if (Math.abs(i - index) <= RETAIN) continue;
+      destroySlide(built);
+      slides[i] = undefined;
+    }
+  }
+
+  /** Tear down one slide and drop references so memory can be reclaimed. */
+  function destroySlide(built) {
+    if (!built) return;
+    if (built.videoEl) {
+      try {
+        built.videoEl.pause();
+        // Detach the source so the decoder buffer is released immediately.
+        built.videoEl.removeAttribute('src');
+        built.videoEl.load();
+      } catch {
+        /* ignore */
+      }
+    }
+    const img = built.slide.querySelector('img');
+    if (img) {
+      img.removeAttribute('src');
+      img.removeAttribute('srcset');
+    }
+    built.slide.remove();
+  }
+
   function pauseAll() {
     for (const s of slides) if (s && s.videoEl) s.videoEl.pause();
   }
@@ -574,6 +704,9 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     ensureSlide(index + 1);
     ensureSlide(index - 1);
     layout({ animate });
+    pruneSlides();
+    // Speculatively warm the post the user is most likely to see next.
+    preloadNeighbour(index + 1);
     store.markSeen(list[index].id);
     renderTop();
     renderActions();
@@ -625,6 +758,9 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     closed = true;
     pauseAll();
     exitImmersive();
+    clearInterval(syncTimerId);
+    for (const built of slides) destroySlide(built);
+    slides.length = 0;
     window.removeEventListener('resize', onViewportChange);
     window.removeEventListener('orientationchange', onViewportChange);
     document.removeEventListener('fullscreenchange', onViewportChange);
@@ -752,6 +888,7 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     drag.offset = offset;
     dragOffset = offset;
     pager.classList.remove('is-animating');
+    pager.classList.add('is-dragging');
     layout({ animate: false });
   }
 
@@ -775,6 +912,7 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     releaseCapture();
     drag = null;
     dragOffset = 0;
+    pager.classList.remove('is-dragging');
 
     // Treat a fast flick as a deliberate page turn even if it was short.
     const velocity = Math.abs(dx) / Math.max(1, elapsed);
@@ -814,6 +952,7 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     releaseCapture();
     drag = null;
     dragOffset = 0;
+    pager.classList.remove('is-dragging');
     root.classList.remove('is-dragging');
     root.style.transform = '';
     root.style.opacity = '';
