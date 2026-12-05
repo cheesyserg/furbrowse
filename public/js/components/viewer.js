@@ -77,6 +77,9 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
   let modalHandle = null;
   // True while show() positions the pager, so the scroll handler stays quiet.
   let programmaticScroll = false;
+  // True for the whole reposition window, including iOS's late snap animation.
+  let settling = false;
+  let settleTimer = null;
 
   const pager = el('div', { class: 'viewer-pager' });
   const top = el('div', { class: 'viewer-top' });
@@ -547,11 +550,39 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     const built = slides[index];
     if (!built) return;
     programmaticScroll = true;
-    pager.scrollLeft = built.slide.offsetLeft;
+    reposition(built.slide.offsetLeft);
     requestAnimationFrame(() => {
-      pager.scrollLeft = built.slide.offsetLeft;
       programmaticScroll = false;
     });
+  }
+
+  /**
+   * Reposition the pager to `left` and keep it there.
+   *
+   * iOS Safari re-evaluates scroll snapping whenever the content changes, and
+   * with `scroll-snap-type: x mandatory` it animates to whichever snap point it
+   * considers current. Inserting a slide while snapped (which happens when you
+   * step to a previous post) can therefore trigger a fast scroll animation to
+   * the start. Snap is disabled for the duration of the move and restored only
+   * once the position has settled, then the target is re-applied to absorb any
+   * late adjustment the browser makes.
+   */
+  function reposition(left) {
+    settling = true;
+    pager.style.scrollSnapType = 'none';
+    pager.scrollLeft = left;
+
+    clearTimeout(settleTimer);
+    settleTimer = setTimeout(() => {
+      if (closed) return;
+      // Correct anything the browser did between our set and now.
+      pager.scrollLeft = left;
+      requestAnimationFrame(() => {
+        if (closed) return;
+        pager.style.scrollSnapType = '';
+        settling = false;
+      });
+    }, 90);
   }
 
   function pauseAll() {
@@ -576,14 +607,17 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     ensureSlide(index - 1);
     const slide = slides[index];
     if (slide) {
+      // Reposition only after the newly inserted slides have been laid out,
+      // otherwise the offset we read is stale and iOS re-snaps to the start.
       if (scroll) {
-        // Suppress the scroll handler while we reposition programmatically,
-        // otherwise it re-derives (and corrupts) the index from layout.
+        const target = slide.slide.offsetLeft;
         programmaticScroll = true;
-        pager.scrollLeft = slide.slide.offsetLeft;
+        pager.scrollLeft = target;
         requestAnimationFrame(() => {
-          pager.scrollLeft = slide.slide.offsetLeft;
+          if (closed) return;
+          pager.scrollLeft = target;
           programmaticScroll = false;
+          reposition(target);
         });
       }
       store.markSeen(list[index].id);
@@ -638,6 +672,7 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     closed = true;
     pauseAll();
     exitImmersive();
+    clearTimeout(settleTimer);
     window.removeEventListener('resize', onViewportChange);
     window.removeEventListener('orientationchange', onViewportChange);
     document.removeEventListener('fullscreenchange', onViewportChange);
@@ -763,40 +798,116 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
   // scroll event too, and when it lands on slide 0 it is indistinguishable
   // from a swipe purely by geometry. Tracking gestures separates the two.
   let lastGestureAt = 0;
+  let gestureActive = false;
   function markGesture() {
     lastGestureAt = Date.now();
   }
-  for (const type of ['touchstart', 'touchmove', 'pointerdown', 'pointermove', 'wheel']) {
-    pager.addEventListener(type, markGesture, { passive: true });
+  for (const type of ['touchstart', 'pointerdown', 'wheel']) {
+    pager.addEventListener(
+      type,
+      () => {
+        gestureActive = true;
+        markGesture();
+      },
+      { passive: true }
+    );
+  }
+  for (const type of ['touchmove', 'pointermove']) {
+    pager.addEventListener(
+      type,
+      () => {
+        // A move without a matching start (synthetic events, or a start that
+        // landed on a child) must still count as an active drag, otherwise the
+        // commit path re-anchors mid-gesture and fights the finger.
+        gestureActive = true;
+        markGesture();
+      },
+      { passive: true }
+    );
+  }
+  for (const type of ['touchend', 'touchcancel', 'pointerup', 'pointercancel']) {
+    pager.addEventListener(
+      type,
+      () => {
+        gestureActive = false;
+        markGesture();
+        // The resting position is only meaningful once the finger lifts.
+        scheduleCommit(90);
+      },
+      { passive: true }
+    );
+  }
+
+  // Commit a paging change only after the scroll has settled.
+  //
+  // A single scroll event is not trustworthy: while a swipe is in progress the
+  // browser may briefly report a different position (content is inserted for the
+  // incoming slide, and iOS re-evaluates snapping and scroll anchoring). Acting
+  // on that intermediate value is what caused the viewer to snap back to the
+  // first post. Waiting for the position to be stable for a moment and then
+  // committing means only the resting position can change the post.
+  let settleCheck = null;
+
+  function commitFromScroll() {
+    // Reschedule rather than drop: these windows are short and transient, and
+    // losing the commit would silently ignore a real swipe.
+    if (programmaticScroll || settling) {
+      scheduleCommit(60);
+      return;
+    }
+    if (pager.classList.contains('no-scroll')) return;
+    // A finger is still down: this is an in-progress drag, not a destination.
+    if (gestureActive) return;
+
+    // Nothing the user did can explain this position, so the browser moved us
+    // (fullscreen relayout, rotation, keyboard). Put it back.
+    if (Date.now() - lastGestureAt > 1200) {
+      anchorToIndex();
+      return;
+    }
+
+    // The finger has lifted, so this is where the user let go. Snap to the
+    // nearest slide, then re-align exactly so the next swipe starts clean.
+    const { index: i, distance } = currentScrollIndex();
+    const incoming = Math.max(0, Math.min(i, list.length - 1));
+
+    if (incoming !== index) {
+      const prev = slides[index];
+      if (prev && prev.videoEl) prev.videoEl.pause();
+      index = incoming;
+      // Inserting a neighbouring slide shifts the whole row, so the offset we
+      // just read is about to move. Re-anchor afterwards in one frame.
+      ensureSlide(index + 1);
+      ensureSlide(index - 1);
+      const target = slides[index]?.slide.offsetLeft;
+      if (typeof target === 'number') reposition(target);
+      renderTop();
+      renderActions();
+      renderCounter();
+      prevBtn.disabled = index <= 0;
+      nextBtn.disabled = index >= list.length - 1;
+      if (onChange) onChange(index, list[index]);
+      store.markSeen(list[index]?.id);
+      maybeLoadMore();
+      return;
+    }
+
+    if (distance > 2) {
+      const target = slides[index]?.slide.offsetLeft;
+      if (typeof target === 'number') reposition(target);
+    }
+  }
+
+  function scheduleCommit(delay = 130) {
+    clearTimeout(settleCheck);
+    settleCheck = setTimeout(commitFromScroll, delay);
   }
 
   pager.addEventListener(
     'scroll',
     () => {
-      if (pager.classList.contains('no-scroll') || programmaticScroll) return;
-
-      // No gesture in the recent past means we did not cause this scroll.
-      if (Date.now() - lastGestureAt > 700) {
-        anchorToIndex();
-        return;
-      }
-
-      const { index: i } = currentScrollIndex();
-      if (i !== index && i >= 0 && i < list.length) {
-        const prev = slides[index];
-        if (prev && prev.videoEl) prev.videoEl.pause();
-        index = i;
-        ensureSlide(index + 1);
-        ensureSlide(index - 1);
-        renderTop();
-        renderActions();
-        renderCounter();
-        prevBtn.disabled = index <= 0;
-        nextBtn.disabled = index >= list.length - 1;
-        if (onChange) onChange(index, list[index]);
-        store.markSeen(list[index]?.id);
-        maybeLoadMore();
-      }
+      if (pager.classList.contains('no-scroll') || programmaticScroll || settling) return;
+      scheduleCommit(130);
     },
     { passive: true }
   );

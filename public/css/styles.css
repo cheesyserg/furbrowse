@@ -716,7 +716,10 @@ img, video { -webkit-user-drag: none; }
   display: flex;
   overflow-x: auto;
   overflow-y: hidden;
-  scroll-snap-type: x mandatory;
+  /* No CSS scroll snap: iOS re-snaps whenever slides are inserted, which fired
+     a fast animation back to the first slide. The viewer drives paging itself
+     and settles on an exact slide boundary after every move. */
+  scroll-snap-type: none;
   scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
   touch-action: pan-x;
