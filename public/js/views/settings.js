@@ -291,7 +291,7 @@ export function settingsView() {
       }),
       switchRow({
         title: 'Fullscreen button in viewer',
-        sub: 'Show a button to go fullscreen (the F key does the same)',
+        sub: 'Show a fullscreen button where the browser supports it (hidden on iPhone, which cannot fullscreen a web page)',
         checked: s.immersiveView,
         onchange: (v) => store.setSetting('immersiveView', v),
       }),

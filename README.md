@@ -67,6 +67,13 @@ site (explicit content is gated behind an age confirmation and rating filters).
 
 ## Notes
 
+- **Fullscreen on iPhone is not possible for web pages.** Safari only permits
+  fullscreen for `<video>`; `Element.requestFullscreen()` has never shipped on
+  iPhone (still open as of iOS 27 — see
+  [WebKit bug 206854](https://bugs.webkit.org/show_bug.cgi?id=206854)). The app
+  detects this instead of showing a button that does nothing, and offers the one
+  path that works: **Add to Home Screen**, which runs the app without Safari's
+  toolbars. iPad, Android and desktop all support real fullscreen.
 - If e926 shows a **Cloudflare "human check"** (common with VPNs or automated browsers), open
   `https://e926.net` in the same browser, complete the check, and retry. The app detects this
   and tells you instead of failing silently.

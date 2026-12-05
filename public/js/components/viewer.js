@@ -4,6 +4,7 @@ import { store } from '../store.js';
 import { api, hasCredentials } from '../api.js';
 import { hostBase } from '../lib/query.js';
 import { openModal } from '../lib/modal.js';
+import { canElementFullscreen, isIOS, isStandalone } from '../lib/platform.js';
 import { app } from '../runtime.js';
 import { passesFilters } from './grid.js';
 
@@ -96,10 +97,12 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     const idLabel = el('span', { class: 'viewer-id' }, post ? `#${post.id}` : '');
     const spacer = el('div', { class: 'spacer' });
 
+    const canFullscreen = canElementFullscreen() && store.settings.immersiveView;
+
     const fullscreenBtn = el(
       'button',
       {
-        class: 'iconbtn' + (store.settings.immersiveView ? '' : ' hidden'),
+        class: 'iconbtn' + (canFullscreen ? '' : ' hidden'),
         'aria-label': 'Toggle fullscreen',
         'aria-pressed': document.fullscreenElement ? 'true' : 'false',
         onclick: () => {
@@ -119,6 +122,20 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
       icon('expand')
     );
 
+    // iPhone Safari cannot fullscreen an element, so offer the path that works:
+    // running as an installed web app, which has no Safari chrome at all.
+    const iOSFullscreenHint = !canElementFullscreen() && isIOS()
+      ? el(
+          'button',
+          {
+            class: 'iconbtn',
+            'aria-label': 'How to go fullscreen on iPhone',
+            onclick: () => showIOSFullscreenHelp(),
+          },
+          icon('info')
+        )
+      : null;
+
     const open = el(
       'button',
       {
@@ -131,7 +148,7 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
       },
       icon('external')
     );
-    top.append(back, idLabel, spacer, fullscreenBtn, open);
+    top.append(back, idLabel, spacer, iOSFullscreenHint, fullscreenBtn, open);
   }
 
   function syncFullscreenButton(btn) {
@@ -139,6 +156,48 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     btn.setAttribute('aria-pressed', active ? 'true' : 'false');
     const glyph = btn.querySelector('svg');
     if (glyph) glyph.replaceWith(icon(active ? 'collapse' : 'expand'));
+  }
+
+  /** iPhone Safari has no element fullscreen; explain the one path that works. */
+  function showIOSFullscreenHelp() {
+    openSheet({
+      title: 'Fullscreen on iPhone',
+      center: true,
+      body(bodyEl, closeSheet) {
+        bodyEl.classList.add('pad');
+        bodyEl.append(
+          el(
+            'p',
+            { class: 'dim', style: { margin: '0 0 14px', fontSize: '14px', lineHeight: '1.5' } },
+            'Safari on iPhone does not allow a website to go fullscreen — Apple only permits it for videos. This is a limit of iOS, not something the app can work around.'
+          ),
+          el(
+            'p',
+            { class: 'dim', style: { margin: '0 0 10px', fontSize: '14px', lineHeight: '1.5' } },
+            isStandalone()
+              ? 'You are already running FurBrowse as an installed app, so it is as fullscreen as iPhone allows.'
+              : 'Add FurBrowse to your Home Screen and open it from there. Installed web apps run without Safari’s toolbars.'
+          ),
+          el(
+            'ol',
+            {
+              style: {
+                margin: '0 0 18px',
+                paddingLeft: '22px',
+                fontSize: '13.5px',
+                lineHeight: '1.7',
+                color: 'var(--text-dim)',
+                textAlign: 'left',
+              },
+            },
+            el('li', {}, 'Tap the Share button in Safari'),
+            el('li', {}, 'Choose “Add to Home Screen”'),
+            el('li', {}, 'Open FurBrowse from your Home Screen')
+          ),
+          el('button', { class: 'btn btn-primary btn-block', onclick: () => closeSheet() }, 'Got it')
+        );
+      },
+    });
   }
 
   function renderActions() {
@@ -606,7 +665,7 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
   let immersiveRequested = false;
 
   function enterImmersive() {
-    if (!root.requestFullscreen) return;
+    if (!canElementFullscreen()) return;
     try {
       immersiveRequested = true;
       const result = root.requestFullscreen({ navigationUI: 'hide' });
@@ -778,7 +837,8 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
       else if (event.key === 'ArrowLeft') setIndex(index - 1);
       else if (event.key === 'f' || event.key === 'F') {
         if (document.fullscreenElement) exitImmersive();
-        else enterImmersive();
+        else if (canElementFullscreen()) enterImmersive();
+        else if (isIOS()) showIOSFullscreenHelp();
       } else if (event.key === 'Escape') {
         const sheets = document.querySelectorAll('.sheet-backdrop');
         if (!sheets.length) close();

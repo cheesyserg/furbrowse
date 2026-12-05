@@ -1,5 +1,44 @@
 const PLATFORM_KEY = 'furbrowse:platform';
 
+/** iPhone/iPad/iPod, including iPadOS reporting a desktop Mac UA. */
+export function isIOS() {
+  const ua = navigator.userAgent || '';
+  if (/iPhone|iPad|iPod/i.test(ua)) return true;
+  return /Macintosh/i.test(ua) && navigator.maxTouchPoints > 1;
+}
+
+export function isAndroid() {
+  return /Android/i.test(navigator.userAgent || '');
+}
+
+/**
+ * True when running as an installed app rather than a browser tab.
+ * Installed iOS web apps run without Safari's toolbars, which is the only
+ * way to get a true fullscreen experience on iPhone.
+ */
+export function isStandalone() {
+  if (navigator.standalone === true) return true; // iOS Safari
+  return window.matchMedia('(display-mode: standalone)').matches ||
+    window.matchMedia('(display-mode: fullscreen)').matches;
+}
+
+/**
+ * Whether the standard Fullscreen API can put an arbitrary element on screen.
+ *
+ * iPhone Safari does NOT support this. Only <video> can go fullscreen there,
+ * via the non-standard webkitEnterFullscreen(). This has been an open WebKit
+ * request for years and is still unresolved as of iOS 27.
+ * See https://bugs.webkit.org/show_bug.cgi?id=206854
+ */
+export function canElementFullscreen() {
+  if (typeof document === 'undefined') return false;
+  if (document.fullscreenEnabled === false) return false;
+  if (typeof Element === 'undefined' || typeof Element.prototype.requestFullscreen !== 'function') {
+    return false;
+  }
+  return true;
+}
+
 /**
  * Heuristic desktop detection. Touch-first devices (including iPads in
  * "desktop" mode and touch laptops) are treated as mobile so we never nag
