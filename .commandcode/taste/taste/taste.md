@@ -1,0 +1,7 @@
+# Taste
+- Builds mobile-first UIs that feel native on iOS (e.g. swipe-back gesture support) rather than web-like; when the platform isn't ideal (desktop), prefer a dismissible warning that still lets the user continue over blocking or degrading the experience. Confidence: 0.65
+- Wants all communication (including summaries, status updates and explanations) written in English; non-English prose in responses is not acceptable, and repeated corrections should be answered with a re-stated English version rather than speculation about other causes. Confidence: 0.85
+- When a reported bug persists after a fix, expects the underlying mechanism to be re-examined and replaced if the approach itself is wrong — not another round of incremental patches to symptoms. Confidence: 0.6
+- Judges web features by cross-browser parity: working in one engine is not "done" — expects optimization and verification across all major engines (WebKit/Safari, Chromium, and explicitly Firefox/Gecko), and treats single-engine-only results as incomplete work. Confidence: 0.8
+- Rejects "hacky" workarounds: expects solutions built on standard, compliant web-platform mechanisms (native browser APIs and spec-defined behaviour) rather than hand-rolled tricks or workarounds. Confidence: 0.85
+- Deploys web projects as static sites on GitHub Pages — expects no backend, no build-time proxy, and everything to work client-side from a repo subpath. Confidence: 0.6

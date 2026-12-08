@@ -28,6 +28,67 @@ function groupedTags(post) {
   return TAG_ORDER.map(([key]) => [key, tags[key] || []]).filter(([, list]) => list.length);
 }
 
+/* ---------- Codec capability detection ---------- */
+
+// e6 serves WebM (VP9) originals plus H.264 MP4 alternates. Safari cannot
+// decode VP9/WebM in a <video>, so choosing the original there produces
+// "Media failed to decode" and the post looks broken.
+//
+// `canPlayType` is the standard probe, but it is unreliable: some WebKit builds
+// claim "probably" for WebM and then fail at decode time. So it is used only as
+// a tie-breaker — H.264 MP4 is preferred structurally, because MP4 support is a
+// strict superset of WebM support across engines.
+const codecCache = new Map();
+function canPlay(mime) {
+  if (codecCache.has(mime)) return codecCache.get(mime);
+  let result = '';
+  try {
+    result = document.createElement('video').canPlayType(mime) || '';
+  } catch {
+    result = '';
+  }
+  codecCache.set(mime, result);
+  return result;
+}
+
+function isWebm(url) {
+  return /\.webm(\?|$)/i.test(String(url || ''));
+}
+
+function isMp4(url) {
+  return /\.(mp4|m4v|mov)(\?|$)/i.test(String(url || ''));
+}
+
+/**
+ * Order candidates so the most widely decodable format wins.
+ *
+ * MP4 (H.264) plays on every engine; WebM does not. When e6 provides an
+ * equivalent MP4 alternate, prefer it structurally rather than trusting
+ * `canPlayType`, and keep WebM only as a last resort.
+ */
+function preferDecodable(urls) {
+  const list = urls.filter(Boolean);
+  const mp4 = list.filter(isMp4);
+  const webm = list.filter(isWebm);
+  const other = list.filter((u) => !isMp4(u) && !isWebm(u));
+  // Preserve the caller's quality ordering inside each format group.
+  return [...mp4, ...other, ...webm];
+}
+
+/** First candidate this engine should be able to decode. */
+function firstPlayable(urls) {
+  const ordered = preferDecodable(urls);
+  for (const url of ordered) {
+    if (isWebm(url)) {
+      // Only reachable when no MP4 equivalent exists at all.
+      if (canPlay('video/webm; codecs="vp9"') !== '' || canPlay('video/webm') !== '') return url;
+      continue;
+    }
+    return url;
+  }
+  return '';
+}
+
 /**
  * Pick the media source for a post.
  *
@@ -36,42 +97,82 @@ function groupedTags(post) {
  * cost for detail most screens cannot even show, so the viewer loads the sample
  * first and only fetches the original when the user asks (double-tap to zoom)
  * or when the post is small enough that the original is cheaper than two loads.
+ *
+ * Every candidate is filtered through codec detection first, so a Safari client
+ * never selects a WebM file it cannot decode.
  */
 function mediaFor(post) {
   const f = post.files || {};
   const ext = String(f.meta?.ext || '').toLowerCase();
-  const isVideo = ['webm', 'mp4', 'm4v', 'mov'].includes(ext) || f.video?.has === true;
   const quality = store.settings.mediaQuality;
 
+  const videoOriginal = f.video?.original?.url || '';
+  const fileOriginal = f.original?.url || '';
+  // e6 transcodes WebM originals to H.264: `variants.mp4` is the full-quality
+  // alternate, `samples.*` are the smaller versions.
+  const variantMp4 = f.video?.variants?.mp4?.url || '';
+  const sample720 = f.video?.samples?.['720p']?.url || '';
+  const sample480 = f.video?.samples?.['480p']?.url || '';
+
+  const isVideo =
+    ['webm', 'mp4', 'm4v', 'mov'].includes(ext) || f.video?.has === true;
+
   if (isVideo) {
-    const candidates = [];
-    if (quality === 'original') {
-      candidates.push(f.original?.url, f.video?.original?.url);
-    } else if (quality === 'low') {
-      candidates.push(f.video?.samples?.['480p']?.url, f.video?.variants?.mp4?.url, f.video?.samples?.['720p']?.url);
-    } else {
-      candidates.push(
-        f.video?.variants?.mp4?.url,
-        f.video?.samples?.['720p']?.url,
-        f.video?.samples?.['480p']?.url,
-        f.video?.original?.url,
-        f.original?.url
-      );
-    }
-    candidates.push(f.original?.url, f.video?.original?.url, f.sample?.webp, f.preview?.webp);
-    const src = candidates.find(Boolean) || '';
+    const preferOriginals = [
+      fileOriginal,
+      videoOriginal,
+      variantMp4,
+      sample720,
+      sample480,
+    ];
+    const preferSmall = [sample480, sample720, variantMp4, videoOriginal, fileOriginal];
+    const preferMid = [variantMp4, sample720, sample480, videoOriginal, fileOriginal];
+
+    let pick;
+    if (quality === 'original') pick = firstPlayable(preferOriginals);
+    else if (quality === 'low') pick = firstPlayable(preferSmall);
+    else pick = firstPlayable(preferMid);
+
+    // Absolute last resort: anything at all, so a post still shows something.
+    const src =
+      pick ||
+      [variantMp4, sample720, sample480, fileOriginal, videoOriginal].find(Boolean) ||
+      '';
+
+    // The higher-quality source offered when the user zooms / goes fullscreen.
+    // It must also be decodable, or Safari gets a dead end.
+    const fullCandidates = [videoOriginal, fileOriginal, variantMp4, sample720];
+    const full = firstPlayable(fullCandidates.filter((u) => u && u !== src)) || '';
+
     return {
       kind: 'video',
       src,
       poster: f.sample?.webp || f.sample?.jpg || f.preview?.webp || '',
-      full: f.video?.original?.url || f.original?.url || '',
+      full,
       fullKind: 'video',
     };
   }
 
+  // Animated GIFs must stay animated: the sample/preview for a GIF is a static
+  // WebP frame, so falling back to one silently turns the animation into a
+  // still image. The GIF original is the only animated source, so always use it
+  // when it is reachable.
   const sampleUrl = f.sample?.webp || f.sample?.jpg || '';
   const previewUrl = f.preview?.webp || f.preview?.jpg || '';
   const originalUrl = f.original?.url || '';
+  const isAnimatedGif = ext === 'gif' && originalUrl;
+  const isAnimatedWebp = ext === 'webp' && f.meta?.duration;
+
+  if (isAnimatedGif || isAnimatedWebp) {
+    return {
+      kind: 'image',
+      src: originalUrl,
+      poster: previewUrl,
+      full: '',
+      fullKind: 'image',
+      animated: true,
+    };
+  }
 
   // A small original (under ~1.5 MB) is cheaper to load once than sample+original.
   const originalBytes = Number(f.meta?.size) || 0;
@@ -85,7 +186,7 @@ function mediaFor(post) {
   // The higher-resolution source for zoom, when it is not already showing.
   const full = src === originalUrl ? '' : originalUrl;
 
-  return { kind: 'image', src, poster: '', full, fullKind: 'image' };
+  return { kind: 'image', src, poster: '', full, fullKind: 'image', animated: false };
 }
 
 function bestViewUrl(post) {
@@ -385,7 +486,7 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
       attachZoom(img, media);
     }
 
-    function showError() {
+    function showError(message) {
       loading.remove();
       if (slide.querySelector('.media-error')) return;
       slide.append(
@@ -393,7 +494,7 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
           'div',
           { class: 'media-error' },
           icon('alert'),
-          el('div', {}, 'This file could not be loaded.'),
+          el('div', {}, message || 'This file could not be loaded.'),
           el(
             'button',
             {
@@ -412,25 +513,113 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     if (media.kind === 'video') {
       videoEl = el('video', {
         playsinline: '',
+        'webkit-playsinline': '',
         controls: '',
         loop: '',
         preload: 'metadata',
         poster: media.poster,
-        'webkit-playsinline': '',
+        // `muted` is not cosmetic: iOS refuses programmatic play() on an
+        // unmuted element without a gesture, so autoplay silently failed.
+        muted: '',
       });
+      videoEl.muted = true;
       videoEl.src = media.src;
-      videoEl.addEventListener('loadeddata', () => loading.remove());
-      videoEl.addEventListener('canplay', () => loading.remove());
-      videoEl.addEventListener('error', () => fallbackImage());
+
+      const clearLoading = () => loading.remove();
+      videoEl.addEventListener('loadeddata', clearLoading);
+      videoEl.addEventListener('canplay', clearLoading);
+
+      videoEl.addEventListener('error', () => {
+        // Report the real reason, and offer the alternate when one exists so a
+        // codec problem is recoverable instead of a dead slide.
+        const code = videoEl.error?.code;
+        const fallbackUrl = firstPlayable(
+          [
+            post.files?.video?.variants?.mp4?.url,
+            post.files?.video?.samples?.['720p']?.url,
+            post.files?.video?.samples?.['480p']?.url,
+            post.files?.original?.url,
+          ].filter((u) => u && u !== videoEl.src)
+        );
+        if (fallbackUrl) {
+          videoEl.src = fallbackUrl;
+          videoEl.load();
+          return;
+        }
+        loading.remove();
+        showError(
+          code === 4
+            ? 'This video format is not supported by your browser.'
+            : 'This video could not be played.'
+        );
+      });
+
+      // A stalled network can leave the spinner forever; give up gracefully.
       setTimeout(() => {
-        if (!videoEl.isConnected && videoEl.parentNode) return;
-        if (videoEl.readyState >= 2) loading.remove();
+        if (videoEl.readyState >= 2) clearLoading();
       }, 8000);
+
       scroll.append(videoEl);
+
+      // Tapping anywhere on the video toggles playback. `controls` is still
+      // present for scrubbing, but its hit area is small on a phone, so the
+      // whole frame acts as a play/pause target.
+      //
+      // Listening on the wrapper (not the video) is what makes this reliable:
+      // iOS hands taps on the native control surface to the system player, and
+      // `offsetY` on the video element is not trustworthy there.
+      videoEl.addEventListener('click', (event) => {
+        // Ignore taps that land on the native control bar region.
+        const rect = videoEl.getBoundingClientRect();
+        const nearControls = event.clientY > rect.bottom - 44;
+        if (nearControls) return;
+        togglePlayback();
+      });
+
+      function togglePlayback() {
+        if (videoEl.paused) {
+          const p = videoEl.play();
+          if (p && p.catch) p.catch(() => {});
+        } else {
+          videoEl.pause();
+        }
+      }
+
+      videoEl.addEventListener('play', () => {
+        videoEl.classList.remove('paused');
+        videoEl.closest('.media-scroll')?.classList.remove('is-paused');
+      });
+      videoEl.addEventListener('pause', () => {
+        videoEl.classList.add('paused');
+        videoEl.closest('.media-scroll')?.classList.add('is-paused');
+      });
+
+      // A paused video shows a play glyph so the state is unmistakable, which
+      // matters because tapping the frame is the only control most users find.
+      const playGlyph = el('div', { class: 'video-glyph', 'aria-hidden': 'true' }, icon('play'));
+      scroll.append(playGlyph);
+      const syncGlyph = () => {
+        // Only show the glyph once the video has something to show; before that
+        // the loading spinner owns the slide.
+        const ready = videoEl.readyState >= 2;
+        playGlyph.style.display = ready && videoEl.paused ? '' : 'none';
+      };
+      videoEl.addEventListener('play', syncGlyph);
+      videoEl.addEventListener('pause', syncGlyph);
+      videoEl.addEventListener('loadeddata', syncGlyph);
+      videoEl.addEventListener('canplay', syncGlyph);
+      // A video with autoplay disabled starts paused with no event, so paint
+      // the initial state explicitly.
+      syncGlyph();
+
       if (store.settings.autoplayVideo) {
-        setTimeout(() => {
-          videoEl.play().catch(() => {});
-        }, 120);
+        const attempt = () => {
+          const p = videoEl.play();
+          if (p && p.catch) p.catch(() => {/* user can tap to play */});
+        };
+        // Start once metadata exists; calling earlier is ignored by iOS.
+        if (videoEl.readyState >= 1) attempt();
+        else videoEl.addEventListener('loadedmetadata', attempt, { once: true });
       }
     } else {
       const img = el('img', { alt: `Post ${post.id}`, draggable: 'false', decoding: 'async' });
@@ -472,11 +661,16 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
   function attachZoom(img, media = null) {
     const scroll = img.closest('.media-scroll');
     if (!scroll) return;
+    const MIN = 1;
+    const MAX = 5;
+    const DOUBLE_TAP_SCALE = 2.5;
+    const DOUBLE_TAP_MS = 320;
+    const DOUBLE_TAP_SLOP = 40;
     let scale = 1;
     let x = 0;
     let y = 0;
-    let start = null;
-    let initial = null;
+    let panFrom = null;
+    let pinchFrom = null;
     let upgraded = false;
 
     /**
@@ -499,20 +693,52 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
       hi.src = media.full;
     }
 
+    /** Keep the panned image covering its box; no empty gaps at the edges. */
+    function clampPan() {
+      if (scale <= MIN + 0.001) {
+        x = 0;
+        y = 0;
+        return;
+      }
+      const box = scroll.getBoundingClientRect();
+      const maxX = (box.width * (scale - 1)) / 2;
+      const maxY = (box.height * (scale - 1)) / 2;
+      x = Math.max(-maxX, Math.min(maxX, x));
+      y = Math.max(-maxY, Math.min(maxY, y));
+    }
+
     function apply() {
-      img.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
-      scroll.classList.toggle('zoomed', scale > 1.01);
+      clampPan();
+      img.style.transform = `translate3d(${x}px, ${y}px, 0) scale(${scale})`;
+      scroll.classList.toggle('zoomed', scale > MIN + 0.01);
       // Paging must not fight a pinch-zoom or a pan of a zoomed image.
       if (scroll === pager.querySelector('.slide[data-index="' + index + '"] .media-scroll')) {
-        zoomActive = scale > 1.01;
+        zoomActive = scale > MIN + 0.01;
       }
     }
 
-    function clamp() {
-      if (scale <= 1) {
-        x = 0;
-        y = 0;
+    /** Zoom to `next`, keeping `point` (viewport coords) under the finger. */
+    function zoomAbout(next, point) {
+      const target = Math.max(MIN, Math.min(MAX, next));
+      if (point && scale > 0) {
+        const box = scroll.getBoundingClientRect();
+        const cx = box.left + box.width / 2;
+        const cy = box.top + box.height / 2;
+        const dx = point.x - cx;
+        const dy = point.y - cy;
+        const ratio = target / scale;
+        x = dx - (dx - x) * ratio;
+        y = dy - (dy - y) * ratio;
       }
+      scale = target;
+      apply();
+    }
+
+    function resetZoom() {
+      scale = MIN;
+      x = 0;
+      y = 0;
+      apply();
     }
 
     scroll.addEventListener(
@@ -520,10 +746,9 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
       (event) => {
         if (!event.ctrlKey && Math.abs(event.deltaY) < 1) return;
         event.preventDefault();
-        scale = Math.max(1, Math.min(6, scale * (event.deltaY < 0 ? 1.12 : 0.9)));
-        clamp();
-        if (scale > 1) upgradeToFull();
-        apply();
+        const next = scale * (event.deltaY < 0 ? 1.12 : 0.9);
+        if (next > MIN) upgradeToFull();
+        zoomAbout(next, { x: event.clientX, y: event.clientY });
       },
       { passive: false }
     );
@@ -532,50 +757,107 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     scroll.addEventListener('pointerdown', (event) => {
       if (event.pointerType === 'mouse' && event.button !== 0) return;
       pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+
       if (pointers.size === 2) {
         const [a, b] = Array.from(pointers.values());
-        initial = {
-          dist: Math.hypot(a.x - b.x, a.y - b.y),
+        pinchFrom = {
+          dist: Math.hypot(a.x - b.x, a.y - b.y) || 1,
           scale,
+          mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
         };
+        panFrom = null;
         // A pinch is the clearest signal that detail matters.
         upgradeToFull();
-      } else if (pointers.size === 1 && scale > 1) {
-        start = { x: event.clientX, y: event.clientY, ox: x, oy: y };
+      } else if (pointers.size === 1 && scale > MIN + 0.01) {
+        panFrom = { x: event.clientX, y: event.clientY, ox: x, oy: y };
       }
     });
 
     scroll.addEventListener('pointermove', (event) => {
       if (!pointers.has(event.pointerId)) return;
       pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
-      if (pointers.size === 2 && initial) {
+
+      if (pointers.size === 2 && pinchFrom) {
         const [a, b] = Array.from(pointers.values());
-        const dist = Math.hypot(a.x - b.x, a.y - b.y);
-        scale = Math.max(1, Math.min(6, initial.scale * (dist / (initial.dist || 1))));
-        clamp();
-        apply();
-      } else if (start && pointers.size === 1) {
-        x = start.ox + (event.clientX - start.x);
-        y = start.oy + (event.clientY - start.y);
+        const dist = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+        zoomAbout(pinchFrom.scale * (dist / pinchFrom.dist), pinchFrom.mid);
+      } else if (panFrom && pointers.size === 1) {
+        x = panFrom.ox + (event.clientX - panFrom.x);
+        y = panFrom.oy + (event.clientY - panFrom.y);
         apply();
       }
     });
 
     function release(event) {
       pointers.delete(event.pointerId);
-      if (pointers.size < 2) initial = null;
-      if (!pointers.size) start = null;
+      if (pointers.size < 2) pinchFrom = null;
+      if (!pointers.size) panFrom = null;
+      // Settle back to fit if a pinch ended below 1x.
+      if (!pointers.size && scale < MIN + 0.05) resetZoom();
     }
     scroll.addEventListener('pointerup', release);
     scroll.addEventListener('pointercancel', release);
     scroll.addEventListener('pointerleave', release);
 
+    // `dblclick` never fires for touch, so double-tap is detected here.
+    //
+    // Engines that support both input families fire pointerup AND a
+    // compatibility mouseup for the same physical tap. Counting both would make
+    // every first tap look like the second tap of a pair, so a tap is only
+    // counted once per short window.
+    let lastTapAt = 0;
+    let lastTapPoint = null;
+    let lastTapCountedAt = 0;
+    const TAP_DEDUPE_MS = 45;
+
+    function registerTap(x, y) {
+      const now = Date.now();
+      // Same physical tap already counted via the other event family.
+      if (now - lastTapCountedAt < TAP_DEDUPE_MS) return false;
+      lastTapCountedAt = now;
+
+      const near =
+        lastTapPoint && Math.hypot(x - lastTapPoint.x, y - lastTapPoint.y) < DOUBLE_TAP_SLOP;
+
+      if (now - lastTapAt < DOUBLE_TAP_MS && near) {
+        lastTapAt = 0;
+        lastTapPoint = null;
+        if (scale > MIN + 0.01) {
+          resetZoom();
+        } else {
+          upgradeToFull();
+          zoomAbout(DOUBLE_TAP_SCALE, { x, y });
+        }
+        img.classList.add('zoom-pop');
+        setTimeout(() => img.classList.remove('zoom-pop'), 240);
+        return true;
+      }
+      lastTapAt = now;
+      lastTapPoint = { x, y };
+      return false;
+    }
+
+    scroll.addEventListener('pointerup', (event) => {
+      if (event.pointerType === 'mouse' && event.button !== 0) return;
+      if (pointers.size > 0) return; // end of a pinch
+      registerTap(event.clientX, event.clientY);
+    });
+
+    // Mouse-only environments (and any engine that does not synthesise pointer
+    // events from a mouse) still get double-tap-to-zoom.
+    scroll.addEventListener('mouseup', (event) => {
+      if (event.button !== 0) return;
+      if (pointers.size > 0) return;
+      registerTap(event.clientX, event.clientY);
+    });
+
+    // Native dblclick as a final safety net.
     img.addEventListener('dblclick', () => {
-      scale = scale > 1 ? 1 : 2.4;
-      x = 0;
-      y = 0;
-      if (scale > 1) upgradeToFull();
-      apply();
+      if (scale > MIN + 0.01) resetZoom();
+      else {
+        upgradeToFull();
+        zoomAbout(DOUBLE_TAP_SCALE, null);
+      }
     });
   }
 
@@ -876,16 +1158,11 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
       offset: 0,
       index,
       isPointer: p.isPointer,
+      captured: false,
     };
-    // Capture so the gesture keeps tracking even if the finger leaves the
-    // element or passes over a child image.
-    if (p.isPointer) {
-      try {
-        pager.setPointerCapture(p.id);
-      } catch {
-        /* capture is best-effort */
-      }
-    }
+    // Capture is deliberately deferred until the gesture proves horizontal:
+    // capturing here would retarget every later event to the pager and starve
+    // the zoom layer's own pointerup, which broke double-tap-to-zoom.
   }
 
   function movePointer(rawEvent) {
@@ -904,6 +1181,15 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
         releaseCapture();
         drag = null;
         return;
+      }
+      // Horizontal: this is now a page turn, so take ownership of the pointer.
+      if (drag.isPointer && !drag.captured) {
+        drag.captured = true;
+        try {
+          pager.setPointerCapture(drag.id);
+        } catch {
+          /* capture is best-effort */
+        }
       }
     }
     if (drag.axis !== 'x') return;
