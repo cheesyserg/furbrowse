@@ -939,16 +939,35 @@ img, video { -webkit-user-drag: none; }
   flex-direction: column;
   animation: fade 0.16s ease;
 }
-.post-view-bar {
+.post-view-top {
   flex: none;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: calc(env(safe-area-inset-top) + 6px) 8px 6px;
+  padding-top: env(safe-area-inset-top);
   background: var(--bar-bg);
   border-bottom: 1px solid var(--border);
   -webkit-backdrop-filter: saturate(160%) blur(16px);
   backdrop-filter: saturate(160%) blur(16px);
+  /* The pull-to-minimize handle must own vertical drags; without this the
+     browser scrolls/overscrolls and cancels the pointer stream. */
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.post-view-grip {
+  display: flex;
+  justify-content: center;
+  padding: 7px 0 1px;
+}
+.post-view-grip span {
+  width: 38px;
+  height: 4px;
+  border-radius: 4px;
+  background: var(--border-strong);
+}
+.post-view-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px 6px;
 }
 .post-view-bar .spacer { flex: 1; }
 .post-view-id {
