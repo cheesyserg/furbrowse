@@ -512,6 +512,7 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     slide.append(loading);
 
     let videoEl = null;
+    let zoom = null;
 
     function fallbackImage() {
       // Video failed: show a still, but a CHEAP still. The sample averages
@@ -682,9 +683,17 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
       scroll.append(videoEl);
 
       // Zoom, pan, pinch and double-tap now work on video exactly as they do on
-      // images. A single tap toggles our controls; attachZoom waits out the
+      // images. A single tap toggles playback; attachZoom waits out the
       // double-tap window before firing it.
-      attachZoom(videoEl, media, { onSingleTap: () => toggleControls() });
+      zoom = attachZoom(videoEl, media, {
+        onSingleTap: () => {
+          // While zoomed, taps are for looking around, not playback.
+          if (zoom && zoom.isZoomed()) return;
+          if (videoEl.paused) requestPlay();
+          else videoEl.pause();
+        },
+        onZoomChange: setZoomChrome,
+      });
 
       videoEl.addEventListener('play', () => {
         videoEl.classList.remove('paused');
@@ -771,16 +780,6 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
         }
       }
 
-      function toggleControls() {
-        if (controls.classList.contains('hidden')) {
-          showControls();
-        } else {
-          controls.classList.add('hidden');
-          if (hideTimer) clearTimeout(hideTimer);
-          hideTimer = 0;
-        }
-      }
-
       function formatTime(value) {
         const t = Number.isFinite(value) && value > 0 ? value : 0;
         return `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
@@ -852,6 +851,7 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
         slide,
         videoEl,
         post,
+        zoom,
         cleanup() {
           tornDown = true;
           clearStall();
@@ -888,10 +888,10 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
         showError();
       });
       scroll.append(img);
-      attachZoom(img, media);
+      zoom = attachZoom(img, media, { onZoomChange: setZoomChrome });
     }
 
-    return { slide, videoEl, post };
+    return { slide, videoEl, post, zoom };
   }
 
   function attachZoom(img, media = null, options = {}) {
@@ -908,6 +908,7 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     let panFrom = null;
     let pinchFrom = null;
     let upgraded = false;
+    let lastZoomed = false;
 
     /**
      * Swap in the full-resolution original the first time the user zooms in.
@@ -948,8 +949,14 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
       img.style.transform = `translate3d(${x}px, ${y}px, 0) scale(${scale})`;
       scroll.classList.toggle('zoomed', scale > MIN + 0.01);
       // Paging must not fight a pinch-zoom or a pan of a zoomed image.
-      if (scroll === pager.querySelector('.slide[data-index="' + index + '"] .media-scroll')) {
-        zoomActive = scale > MIN + 0.01;
+      const isCurrent = scroll === pager.querySelector('.slide[data-index="' + index + '"] .media-scroll');
+      if (isCurrent) {
+        const zoomed = scale > MIN + 0.01;
+        zoomActive = zoomed;
+        if (zoomed !== lastZoomed) {
+          lastZoomed = zoomed;
+          if (options.onZoomChange) options.onZoomChange(zoomed);
+        }
       }
     }
 
@@ -1125,6 +1132,11 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
         zoomAbout(DOUBLE_TAP_SCALE, null);
       }
     });
+
+    return {
+      reset: resetZoom,
+      isZoomed: () => scale > MIN + 0.01,
+    };
   }
 
   function ensureSlide(i) {
@@ -1246,6 +1258,9 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
       return;
     }
     const prev = slides[index];
+    // Leaving a post always drops its zoom, so the next post cannot inherit a
+    // hidden UI or a stuck `zoomActive` gesture lock.
+    if (prev?.zoom?.isZoomed()) prev.zoom.reset();
     if (prev && prev.videoEl) prev.videoEl.pause();
     index = clamped;
     show({ animate });
@@ -1334,6 +1349,11 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
 
   function toggleChrome() {
     root.classList.toggle('hide-chrome');
+  }
+
+  /** Hide the viewer chrome while the current medium is zoomed in. */
+  function setZoomChrome(zoomed) {
+    root.classList.toggle('is-zoomed', zoomed);
   }
 
   /* ---------- Immersive fullscreen ---------- */

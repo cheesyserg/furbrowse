@@ -687,6 +687,16 @@ img, video { -webkit-user-drag: none; }
 .viewer.hide-chrome .viewer-top,
 .viewer.hide-chrome .viewer-bottom { opacity: 0; pointer-events: none; }
 
+/* Zoomed into media: get the chrome out of the way, like a map. */
+.viewer.is-zoomed .viewer-top,
+.viewer.is-zoomed .viewer-bottom,
+.viewer.is-zoomed .viewer-counter,
+.viewer.is-zoomed .video-controls,
+.viewer.is-zoomed .video-glyph {
+  opacity: 0;
+  pointer-events: none;
+}
+
 .viewer-top,
 .viewer-bottom {
   position: absolute;
@@ -887,7 +897,10 @@ img, video { -webkit-user-drag: none; }
   }
 }
 .media-scroll img { transform-origin: center center; }
-.media-scroll video { background: #000; }
+/* The video is display-only: gestures and taps are captured by the scroll
+   wrapper. Safari/iOS otherwise swallows taps on a <video>, so the centre play
+   affordance and double-tap zoom never fired there. */
+.media-scroll video { background: #000; pointer-events: none; }
 
 .media-loading {
   position: absolute;
