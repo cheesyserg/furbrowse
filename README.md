@@ -14,13 +14,13 @@ works equally well on GitHub Pages, Netlify, Cloudflare Pages, or any static hos
   (on the handle or at the top of the scroll) to dismiss, and the view follows the post you ended on in the viewer
 - **Full-screen viewer** — swipe between posts, pull down to minimize, pinch/double-tap to zoom, video playback,
   next/prev buttons, swipe-right-to-dismiss, and immersive fullscreen
-- **Vote & favorite** posts (with your own API key)
-- **Comments** — read and post comments with DText rendering
+- **Vote & favorite** posts (needs your API key; the buttons are hidden when logged out)
+- **Comments** — read and post comments with DText rendering (the composer appears once you log in)
 - **Tag browser** — categorized tags (artist / character / copyright / species / general…), tap any tag to search it
 - **Pool & comic support** — browse pools and read them in order in the viewer
 - **Popular feed** — today / week / month, plus a random-post button
 - **Search** — live tag autocomplete, removable filter chips, saved searches with custom names, search history
-- **Favorites & saved searches** in the Saved tab
+- **Favorites & saved searches** in the Saved tab (the tab appears once you log in)
 - **Blacklist & rating filters**, thumbnail/media quality options, autoplay, "hide viewed"
 - **Dark / light / system theme**, adjustable column count
 - **Offline-friendly PWA** — installable, service-worker cached shell + media, remembered view history

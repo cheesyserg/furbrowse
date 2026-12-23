@@ -82,7 +82,10 @@ export function settingsView() {
           value: s.username,
           autocomplete: 'username',
           placeholder: 'your e926 username',
-          oninput: (e) => store.setSetting('username', e.target.value.trim()),
+          oninput: (e) => {
+            store.setSetting('username', e.target.value.trim());
+            app.refresh();
+          },
         })
       ),
       el(
@@ -98,7 +101,10 @@ export function settingsView() {
           spellcheck: 'false',
           name: 'e926-api-key',
           placeholder: 'from e926.net/api_keys',
-          oninput: (e) => store.setSetting('apiKey', e.target.value.trim()),
+          oninput: (e) => {
+            store.setSetting('apiKey', e.target.value.trim());
+            app.refresh();
+          },
         }),
         el('div', { class: 'hint' }, 'Find it at e926.net/api_keys. It never leaves your device.')
       ),
@@ -118,6 +124,7 @@ export function settingsView() {
                   store.setSetting('apiKey', '');
                   api.clearCache();
                   render();
+                  app.refresh();
                   toast('Logged out');
                 },
               },

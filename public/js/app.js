@@ -1,5 +1,6 @@
 import { el, icon, clear, toast, lockBody, unlockBody } from './ui.js';
 import { store } from './store.js';
+import { hasCredentials } from './api.js';
 import { app } from './runtime.js';
 import { scopeUrl } from './lib/base.js';
 import { hostLabel } from './lib/query.js';
@@ -103,7 +104,10 @@ function renderHeader() {
 
 function renderTabs() {
   clear(tabbar);
-  for (const tab of TABS) {
+  // Saving/favorites needs an account. Without one the tab is dead weight, so
+  // it is hidden entirely instead of leading to a login wall.
+  const tabs = hasCredentials() ? TABS : TABS.filter((tab) => tab.name !== 'bookmarks');
+  for (const tab of tabs) {
     const active = tab.name === currentName || (tab.name === 'explore' && currentName === 'pools') || (tab.name === 'home' && currentName === 'pool');
     tabbar.append(
       el(
@@ -120,6 +124,9 @@ function renderTabs() {
     );
   }
 }
+
+// Runtime hook: views call this after login/logout so the tab bar reflects it.
+app.refresh = renderTabs;
 
 /* ---------- Router ---------- */
 

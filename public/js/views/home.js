@@ -1,6 +1,6 @@
 import { el, icon, clear, toast } from '../ui.js';
 import { store } from '../store.js';
-import { api } from '../api.js';
+import { api, hasCredentials } from '../api.js';
 import { buildTags, hostLabel, queryKey } from '../lib/query.js';
 import { createGrid } from '../components/grid.js';
 import { app } from '../runtime.js';
@@ -85,14 +85,17 @@ export function homeView() {
       );
     }
     if (saved.length) {
-      savedRow.append(
-        el(
-          'button',
-          { class: 'chip', type: 'button', onclick: () => app.navigate({ name: 'bookmarks' }) },
-          'All saved',
-          icon('chevron-right')
-        )
-      );
+      // The Saved tab only exists when logged in; don't link to it otherwise.
+      if (hasCredentials()) {
+        savedRow.append(
+          el(
+            'button',
+            { class: 'chip', type: 'button', onclick: () => app.navigate({ name: 'bookmarks' }) },
+            'All saved',
+            icon('chevron-right')
+          )
+        );
+      }
     }
   }
 

@@ -439,7 +439,20 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
       el('span', { class: 'va-label' }, 'Save')
     );
 
-    bottom.append(el('div', { class: 'viewer-actions' }, voteBtn, favBtn, commentBtn, infoBtn, downloadBtn));
+    // Voting and favoriting need an account; showing dead buttons that only
+    // pop a login toast is worse than leaving them out.
+    const canSave = hasCredentials();
+    bottom.append(
+      el(
+        'div',
+        { class: 'viewer-actions' },
+        canSave ? voteBtn : null,
+        canSave ? favBtn : null,
+        commentBtn,
+        infoBtn,
+        downloadBtn
+      )
+    );
   }
 
   function requireLogin() {
@@ -1814,7 +1827,23 @@ function renderComments(post) {
     }
   });
   composer.append(textarea, send);
-  wrap.append(composer);
+  // Commenting needs an account. Keep reading comments available, but do not
+  // show a composer that can only fail.
+  if (hasCredentials()) {
+    wrap.append(composer);
+  } else {
+    wrap.append(
+      el(
+        'div',
+        { class: 'composer' },
+        el(
+          'button',
+          { class: 'btn btn-sm btn-primary', type: 'button', onclick: () => app.navigate({ name: 'settings' }) },
+          'Log in to comment'
+        )
+      )
+    );
+  }
 
   async function load() {
     clear(listHost);
