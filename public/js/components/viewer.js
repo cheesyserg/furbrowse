@@ -557,7 +557,6 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
       videoEl = el('video', {
         playsinline: '',
         'webkit-playsinline': '',
-        controls: '',
         loop: '',
         preload: 'metadata',
         poster: media.poster,
@@ -606,6 +605,7 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
         clearStall();
         loading.remove();
         scroll.querySelector('.video-glyph')?.remove();
+        scroll.querySelector('.video-controls')?.remove();
         videoEl.hidden = true;
         fallbackImage();
         showError(message);
@@ -681,23 +681,10 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
 
       scroll.append(videoEl);
 
-      // Tapping anywhere on the video toggles playback. `controls` is still
-      // present for scrubbing, but its hit area is small on a phone, so the
-      // whole frame acts as a play/pause target.
-      //
-      // Listening on the video (not the wrapper) is what makes this reliable:
-      // iOS hands taps on the native control surface to the system player, and
-      // `offsetY` on the video element is not trustworthy there.
-      videoEl.addEventListener('click', (event) => {
-        // The release of a swipe is not a play/pause tap.
-        if (Date.now() - lastDragMoveAt < 400) return;
-        // Ignore taps that land on the native control bar region.
-        const rect = videoEl.getBoundingClientRect();
-        const nearControls = event.clientY > rect.bottom - 44;
-        if (nearControls) return;
-        if (videoEl.paused) requestPlay();
-        else videoEl.pause();
-      });
+      // Zoom, pan, pinch and double-tap now work on video exactly as they do on
+      // images. A single tap toggles our controls; attachZoom waits out the
+      // double-tap window before firing it.
+      attachZoom(videoEl, media, { onSingleTap: () => toggleControls() });
 
       videoEl.addEventListener('play', () => {
         videoEl.classList.remove('paused');
@@ -708,8 +695,7 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
         videoEl.closest('.media-scroll')?.classList.add('is-paused');
       });
 
-      // A paused video shows a play glyph so the state is unmistakable, which
-      // matters because tapping the frame is the only control most users find.
+      // A paused video shows a play glyph so the state is unmistakable.
       const playGlyph = el('div', { class: 'video-glyph', 'aria-hidden': 'true' }, icon('play'));
       scroll.append(playGlyph);
       const syncGlyph = () => {
@@ -730,6 +716,131 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
       // A video with autoplay disabled starts paused with no event, so paint
       // the initial state explicitly.
       syncGlyph();
+
+      /* ---------- Custom player ---------- */
+      //
+      // Native controls (Safari's especially) swallow pointer gestures, which
+      // makes zooming a video impossible. These are plain DOM, so the zoom
+      // layer keeps receiving events, and they work the same in every engine.
+      const playBtn = el('button', { class: 'vc-btn', type: 'button', 'aria-label': 'Play' }, icon('play'));
+      const muteBtn = el('button', { class: 'vc-btn', type: 'button', 'aria-label': 'Unmute' }, icon('volume-off'));
+      const timeLabel = el('span', { class: 'vc-time' }, '0:00 / 0:00');
+      const seek = el('input', {
+        class: 'vc-seek',
+        type: 'range',
+        min: '0',
+        max: '1000',
+        step: '1',
+        value: '0',
+        'aria-label': 'Seek',
+      });
+      const controls = el(
+        'div',
+        { class: 'video-controls' },
+        seek,
+        el('div', { class: 'vc-row' }, playBtn, timeLabel, el('span', { class: 'vc-spacer' }), muteBtn)
+      );
+      // Control gestures belong to the controls, not to paging or zooming.
+      // Include the compatibility mouse/touch families: the zoom layer listens
+      // for `mouseup` as well, and a click on mute must not count as a tap.
+      for (const type of [
+        'pointerdown',
+        'pointerup',
+        'pointermove',
+        'mousedown',
+        'mouseup',
+        'mousemove',
+        'click',
+        'touchstart',
+        'touchmove',
+        'touchend',
+      ]) {
+        controls.addEventListener(type, (event) => event.stopPropagation());
+      }
+      scroll.append(controls);
+
+      let hideTimer = 0;
+      let scrubbing = false;
+
+      function showControls(sticky = false) {
+        controls.classList.remove('hidden');
+        if (hideTimer) clearTimeout(hideTimer);
+        hideTimer = 0;
+        if (!sticky && !videoEl.paused) {
+          hideTimer = setTimeout(() => controls.classList.add('hidden'), 2600);
+        }
+      }
+
+      function toggleControls() {
+        if (controls.classList.contains('hidden')) {
+          showControls();
+        } else {
+          controls.classList.add('hidden');
+          if (hideTimer) clearTimeout(hideTimer);
+          hideTimer = 0;
+        }
+      }
+
+      function formatTime(value) {
+        const t = Number.isFinite(value) && value > 0 ? value : 0;
+        return `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+      }
+
+      function syncTime() {
+        const duration = Number.isFinite(videoEl.duration) ? videoEl.duration : 0;
+        timeLabel.textContent = `${formatTime(videoEl.currentTime)} / ${formatTime(duration)}`;
+        if (!scrubbing && duration) seek.value = String(Math.round((videoEl.currentTime / duration) * 1000));
+      }
+
+      function syncPlay() {
+        playBtn.replaceChildren(icon(videoEl.paused ? 'play' : 'pause'));
+        playBtn.setAttribute('aria-label', videoEl.paused ? 'Play' : 'Pause');
+      }
+
+      function syncMute() {
+        muteBtn.replaceChildren(icon(videoEl.muted ? 'volume-off' : 'volume'));
+        muteBtn.setAttribute('aria-label', videoEl.muted ? 'Unmute' : 'Mute');
+      }
+
+      playBtn.addEventListener('click', () => {
+        if (videoEl.paused) requestPlay();
+        else videoEl.pause();
+      });
+
+      muteBtn.addEventListener('click', () => {
+        videoEl.muted = !videoEl.muted;
+        syncMute();
+      });
+
+      seek.addEventListener('pointerdown', () => {
+        scrubbing = true;
+      });
+      seek.addEventListener('pointerup', () => {
+        scrubbing = false;
+        syncTime();
+      });
+      seek.addEventListener('input', () => {
+        const duration = Number.isFinite(videoEl.duration) ? videoEl.duration : 0;
+        if (duration) videoEl.currentTime = (Number(seek.value) / 1000) * duration;
+      });
+
+      videoEl.addEventListener('timeupdate', syncTime);
+      videoEl.addEventListener('durationchange', syncTime);
+      videoEl.addEventListener('loadedmetadata', syncTime);
+      videoEl.addEventListener('play', () => {
+        syncPlay();
+        showControls();
+      });
+      videoEl.addEventListener('pause', () => {
+        syncPlay();
+        showControls(true);
+      });
+      videoEl.addEventListener('volumechange', syncMute);
+
+      syncPlay();
+      syncMute();
+      syncTime();
+      showControls(true);
 
       if (store.settings.autoplayVideo) {
         // Start once metadata exists; calling earlier is ignored by iOS.
@@ -783,7 +894,7 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     return { slide, videoEl, post };
   }
 
-  function attachZoom(img, media = null) {
+  function attachZoom(img, media = null, options = {}) {
     const scroll = img.closest('.media-scroll');
     if (!scroll) return;
     const MIN = 1;
@@ -933,23 +1044,34 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     let lastTapAt = 0;
     let lastTapPoint = null;
     let lastTapCountedAt = 0;
+    let lastTapSource = '';
+    let singleTapTimer = 0;
+    let lastZoomGestureAt = 0;
     const TAP_DEDUPE_MS = 45;
 
-    function registerTap(x, y) {
+    function registerTap(x, y, source = 'pointer') {
       const now = Date.now();
       // A drag ending is not a tap: without this, the release of a swipe can
       // pair with the previous tap and trigger an unwanted zoom.
       if (now - lastDragMoveAt < 400) return false;
-      // Same physical tap already counted via the other event family.
-      if (now - lastTapCountedAt < TAP_DEDUPE_MS) return false;
+      // Engines that support both input families fire pointerup AND a
+      // compatibility mouseup for one physical tap. Only dedupe across
+      // families: two genuine fast taps from the same family are a double tap.
+      if (source !== lastTapSource && now - lastTapCountedAt < TAP_DEDUPE_MS) return false;
       lastTapCountedAt = now;
+      lastTapSource = source;
 
       const near =
         lastTapPoint && Math.hypot(x - lastTapPoint.x, y - lastTapPoint.y) < DOUBLE_TAP_SLOP;
 
       if (now - lastTapAt < DOUBLE_TAP_MS && near) {
+        if (singleTapTimer) {
+          clearTimeout(singleTapTimer);
+          singleTapTimer = 0;
+        }
         lastTapAt = 0;
         lastTapPoint = null;
+        lastZoomGestureAt = now;
         if (scale > MIN + 0.01) {
           resetZoom();
         } else {
@@ -962,13 +1084,22 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
       }
       lastTapAt = now;
       lastTapPoint = { x, y };
+      // Video uses a single tap to toggle its controls; wait out the
+      // double-tap window before committing to that.
+      if (options.onSingleTap) {
+        if (singleTapTimer) clearTimeout(singleTapTimer);
+        singleTapTimer = setTimeout(() => {
+          singleTapTimer = 0;
+          options.onSingleTap({ x, y });
+        }, DOUBLE_TAP_MS);
+      }
       return false;
     }
 
     scroll.addEventListener('pointerup', (event) => {
       if (event.pointerType === 'mouse' && event.button !== 0) return;
       if (pointers.size > 0) return; // end of a pinch
-      registerTap(event.clientX, event.clientY);
+      registerTap(event.clientX, event.clientY, 'pointer');
     });
 
     // Mouse-only environments (and any engine that does not synthesise pointer
@@ -976,11 +1107,18 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     scroll.addEventListener('mouseup', (event) => {
       if (event.button !== 0) return;
       if (pointers.size > 0) return;
-      registerTap(event.clientX, event.clientY);
+      registerTap(event.clientX, event.clientY, 'mouse');
     });
 
     // Native dblclick as a final safety net.
     img.addEventListener('dblclick', () => {
+      // The manual detector already handled this double tap; acting again
+      // would zoom and then immediately undo it.
+      if (Date.now() - lastZoomGestureAt < 400) return;
+      if (singleTapTimer) {
+        clearTimeout(singleTapTimer);
+        singleTapTimer = 0;
+      }
       if (scale > MIN + 0.01) resetZoom();
       else {
         upgradeToFull();

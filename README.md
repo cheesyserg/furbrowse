@@ -12,8 +12,8 @@ works equally well on GitHub Pages, Netlify, Cloudflare Pages, or any static hos
 - **Post details view** — tapping a tile opens the post's media with its artist line and every tag group
   (artist / character / copyright / species / general…); tap the media to jump into the viewer, pull down
   (on the handle or at the top of the scroll) to dismiss, and the view follows the post you ended on in the viewer
-- **Full-screen viewer** — swipe between posts, pull down to minimize, pinch/double-tap to zoom, video playback,
-  next/prev buttons, swipe-right-to-dismiss, and immersive fullscreen
+- **Full-screen viewer** — swipe between posts, pull down to minimize, pinch/double-tap to zoom on images
+  *and* videos, a custom video player, next/prev buttons, swipe-right-to-dismiss, and immersive fullscreen
 - **Vote & favorite** posts (needs your API key; the buttons are hidden when logged out)
 - **Comments** — read and post comments with DText rendering (the composer appears once you log in)
 - **Tag browser** — categorized tags (artist / character / copyright / species / general…), tap any tag to search it
