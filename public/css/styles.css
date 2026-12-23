@@ -681,6 +681,8 @@ img, video { -webkit-user-drag: none; }
 /* While dragging to dismiss, suppress the snap animation. */
 .viewer.is-dragging { animation: none; }
 .viewer.is-dragging .media-scroll { touch-action: none; }
+/* Pull-to-minimize: the card shrinks over the app behind it. */
+.viewer.is-minimizing { animation: none; overflow: hidden; }
 
 .viewer.hide-chrome .viewer-top,
 .viewer.hide-chrome .viewer-bottom { opacity: 0; pointer-events: none; }
@@ -725,11 +727,12 @@ img, video { -webkit-user-drag: none; }
   /* No scrolling, no snap: slides are positioned by transform, driven by the
      pointer handler. A scrolling container let the browser re-anchor content
      and reset position behind our back, which was impossible to keep in sync.
-     `touch-action: pan-y` leaves vertical scroll to the browser and reserves
-     horizontal drags for paging; `none` on the media stops the image itself
-     from claiming the gesture. */
+     `touch-action: none` is required for the pull-down-to-minimize gesture:
+     with `pan-y` the browser claims vertical touch drags and fires
+     pointercancel before the handler sees them. The viewer has no scrollable
+     content, and the zoom layer manages pinch/pan itself. */
   overflow: hidden;
-  touch-action: pan-y;
+  touch-action: none;
   overscroll-behavior: none;
 }
 

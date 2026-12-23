@@ -676,6 +676,8 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
       // iOS hands taps on the native control surface to the system player, and
       // `offsetY` on the video element is not trustworthy there.
       videoEl.addEventListener('click', (event) => {
+        // The release of a swipe is not a play/pause tap.
+        if (Date.now() - lastDragMoveAt < 400) return;
         // Ignore taps that land on the native control bar region.
         const rect = videoEl.getBoundingClientRect();
         const nearControls = event.clientY > rect.bottom - 44;
@@ -922,6 +924,9 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
 
     function registerTap(x, y) {
       const now = Date.now();
+      // A drag ending is not a tap: without this, the release of a swipe can
+      // pair with the previous tap and trigger an unwanted zoom.
+      if (now - lastDragMoveAt < 400) return false;
       // Same physical tap already counted via the other event family.
       if (now - lastTapCountedAt < TAP_DEDUPE_MS) return false;
       lastTapCountedAt = now;
@@ -1159,6 +1164,8 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     slides.length = 0;
     document.removeEventListener('mousemove', movePointer);
     document.removeEventListener('mouseup', endPointer);
+    window.removeEventListener('pointerup', untrackPointer);
+    window.removeEventListener('pointercancel', untrackPointer);
     window.removeEventListener('resize', onViewportChange);
     window.removeEventListener('orientationchange', onViewportChange);
     document.removeEventListener('fullscreenchange', onViewportChange);
@@ -1234,7 +1241,63 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
   // browser scroll anchoring, snapping and scroll resets cannot interfere.
   let drag = null;
   let lastBeginAt = 0;
+  let lastDragMoveAt = 0;
+  // Live touch/pen contacts. Two of them mean a pinch, which belongs to the
+  // zoom layer, never to paging or pull-to-minimize.
+  const activePointers = new Set();
   const POINTER_AND_MOUSE_GAP = 80; // ms
+  // A downward flick past either threshold minimizes the viewer.
+  const MINIMIZE_DISTANCE = 140;
+  const MINIMIZE_VELOCITY = 0.9;
+
+  /** Touches on a video's native control bar belong to the controls. */
+  function startsOnVideoControls(event) {
+    const video = event.target && event.target.closest ? event.target.closest('video') : null;
+    if (!video) return false;
+    const rect = video.getBoundingClientRect();
+    return event.clientY > rect.bottom - 44;
+  }
+
+  /** Shrink the whole viewer toward the bottom while the finger pulls down. */
+  function applyMinimize(distance) {
+    const span = Math.max(240, (window.innerHeight || 600) * 0.6);
+    const progress = Math.min(1, distance / span);
+    root.classList.add('is-minimizing');
+    root.style.transform = `translate3d(0, ${distance}px, 0) scale(${1 - progress * 0.16})`;
+    root.style.borderRadius = `${Math.round(progress * 24)}px`;
+    root.style.opacity = String(1 - progress * 0.25);
+  }
+
+  function resetMinimize({ animate = false } = {}) {
+    root.classList.remove('is-minimizing');
+    if (animate) {
+      root.style.transition = 'transform .24s cubic-bezier(.22,.8,.28,1), opacity .24s ease, border-radius .24s ease';
+      setTimeout(() => {
+        root.style.transition = '';
+        root.style.transformOrigin = '';
+      }, 250);
+    } else {
+      root.style.transition = '';
+      root.style.transformOrigin = '';
+    }
+    root.style.transform = '';
+    root.style.opacity = '';
+    root.style.borderRadius = '';
+  }
+
+  /** Animate the minimized card off the bottom, then close the viewer. */
+  function minimizeOut() {
+    root.classList.remove('is-minimizing');
+    root.style.transition = 'transform .24s cubic-bezier(.22,.8,.28,1), opacity .24s ease, border-radius .24s ease';
+    root.style.transform = `translate3d(0, ${Math.max(window.innerHeight, 400)}px, 0) scale(.72)`;
+    root.style.opacity = '0';
+    root.style.borderRadius = '26px';
+    root.style.pointerEvents = 'none';
+    setTimeout(() => {
+      root.style.transition = '';
+      close();
+    }, 220);
+  }
 
   /** Normalise a PointerEvent or MouseEvent into the fields the gesture uses. */
   function gesturePoint(event) {
@@ -1253,9 +1316,32 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
 
   function beginPointer(rawEvent) {
     const p = gesturePoint(rawEvent);
+
+    // Track contacts before the primary check: the second finger of a pinch is
+    // non-primary, and it is exactly the one that must cancel the drag.
+    if (p.isPointer) {
+      activePointers.add(p.id);
+      // A real touch supersedes any compatibility-mouse drag.
+      if (drag && !drag.isPointer) drag = null;
+      if (activePointers.size > 1) {
+        // A second finger means pinch-zoom; drop any single-pointer gesture.
+        if (drag) {
+          releaseCapture();
+          drag = null;
+        }
+        return;
+      }
+    } else if (activePointers.size > 0) {
+      // Compatibility mouse events synthesised during a touch must not start
+      // a second, parallel gesture (it made pinches page the viewer).
+      return;
+    }
+
     if (!p.primary) return;
     if (p.button !== 0) return;
     if (zoomActive) return;
+    // The native control bar owns its own taps and scrubbing.
+    if (startsOnVideoControls(rawEvent)) return;
 
     // A pointerdown is normally followed by a compatibility mousedown. Ignore
     // the duplicate so the gesture is not restarted mid-drag.
@@ -1273,6 +1359,7 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
       index,
       isPointer: p.isPointer,
       captured: false,
+      minimize: false,
     };
     // Capture is deliberately deferred until the gesture proves horizontal:
     // capturing here would retarget every later event to the pager and starve
@@ -1281,6 +1368,7 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
 
   function movePointer(rawEvent) {
     if (!drag) return;
+    if (activePointers.size > 1) return;
     const p = gesturePoint(rawEvent);
     if (p.id !== drag.id) return;
 
@@ -1290,14 +1378,28 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     if (!drag.axis) {
       if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
       drag.axis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
-      // Once we know it is a vertical gesture, let the browser have it back.
+
       if (drag.axis === 'y') {
-        releaseCapture();
-        drag = null;
-        return;
-      }
-      // Horizontal: this is now a page turn, so take ownership of the pointer.
-      if (drag.isPointer && !drag.captured) {
+        // Swiping down minimizes the viewer, YouTube-style. Upward swipes are
+        // not ours: release the pointer and let the browser have it.
+        if (dy <= 0) {
+          releaseCapture();
+          drag = null;
+          return;
+        }
+        drag.minimize = true;
+        root.style.transition = 'none';
+        root.style.transformOrigin = '50% 100%';
+        if (drag.isPointer && !drag.captured) {
+          drag.captured = true;
+          try {
+            pager.setPointerCapture(drag.id);
+          } catch {
+            /* capture is best-effort */
+          }
+        }
+      } else if (drag.isPointer && !drag.captured) {
+        // Horizontal: this is now a page turn, so take ownership of the pointer.
         drag.captured = true;
         try {
           pager.setPointerCapture(drag.id);
@@ -1305,6 +1407,15 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
           /* capture is best-effort */
         }
       }
+    }
+
+    lastDragMoveAt = Date.now();
+
+    if (drag.axis === 'y') {
+      if (!drag.minimize) return;
+      drag.offset = Math.max(0, dy);
+      applyMinimize(drag.offset);
+      return;
     }
     if (drag.axis !== 'x') return;
 
@@ -1351,6 +1462,19 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     const width = pager.clientWidth || window.innerWidth || 1;
     const wasDismissing = root.classList.contains('is-dragging');
 
+    // Vertical pull-down: minimize when it went far or fast enough,
+    // otherwise spring back into place.
+    if (state.axis === 'y' && state.minimize) {
+      releaseCapture();
+      drag = null;
+      pager.classList.remove('is-dragging');
+      const dy = state.offset;
+      const velocityY = dy / Math.max(1, elapsed);
+      if (dy > MINIMIZE_DISTANCE || (dy > 80 && velocityY > MINIMIZE_VELOCITY)) minimizeOut();
+      else resetMinimize({ animate: true });
+      return;
+    }
+
     releaseCapture();
     drag = null;
     dragOffset = 0;
@@ -1391,11 +1515,16 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
 
   function cancelPointer(event) {
     if (!drag || (event && event.pointerId !== drag.id)) return;
+    const wasMinimize = drag.axis === 'y' && drag.minimize;
     releaseCapture();
     drag = null;
     dragOffset = 0;
     pager.classList.remove('is-dragging');
     root.classList.remove('is-dragging');
+    if (wasMinimize) {
+      resetMinimize({ animate: true });
+      return;
+    }
     root.style.transform = '';
     root.style.opacity = '';
     layout({ animate: true });
@@ -1462,6 +1591,10 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
   pager.addEventListener('touchend', (event) => {
     if (event.target.closest('video')) return;
     const now = Date.now();
+    if (now - lastDragMoveAt < 400) {
+      lastTap = 0;
+      return;
+    }
     if (now - lastTap < 320) toggleChrome();
     lastTap = now;
   });
@@ -1473,6 +1606,13 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
   pager.addEventListener('pointermove', movePointer);
   pager.addEventListener('pointerup', endPointer);
   pager.addEventListener('pointercancel', cancelPointer);
+  const untrackPointer = (event) => {
+    if (typeof event.pointerId === 'number') activePointers.delete(event.pointerId);
+  };
+  // Window-level so a contact that ends outside the pager cannot leave a
+  // phantom finger behind and block every later gesture.
+  window.addEventListener('pointerup', untrackPointer);
+  window.addEventListener('pointercancel', untrackPointer);
 
   pager.addEventListener('mousedown', beginPointer);
   // mousemove/up on the document so a drag that leaves the pager still ends
