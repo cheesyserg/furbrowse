@@ -115,7 +115,7 @@ export function poolView(ctx) {
       grid = createGrid({
         fetchPage: () => api.postsByIds(ids.slice(0, 320), 'extended'),
         pageSize: 320,
-        onOpen: (index) => app.openViewer(grid, index, { key: `pool:${id}` }),
+        onOpen: (index) => app.openPost(grid, index, { key: `pool:${id}` }),
         queryKey: `pool:${id}`,
         emptyTitle: 'Pool is empty',
         emptyText: 'No viewable posts.',

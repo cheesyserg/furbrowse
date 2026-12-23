@@ -9,6 +9,8 @@ works equally well on GitHub Pages, Netlify, Cloudflare Pages, or any static hos
 ## Features
 
 - **Infinite-scrolling post grid** with rating dots, score badges, and "new since last visit" markers
+- **Post details view** — tapping a tile opens the post's media with its artist line and every tag group
+  (artist / character / copyright / species / general…); tap the media to jump into the viewer
 - **Full-screen viewer** — swipe between posts, pinch/double-tap to zoom, video playback, next/prev buttons,
   swipe-right-to-dismiss, and immersive fullscreen
 - **Vote & favorite** posts (with your own API key)

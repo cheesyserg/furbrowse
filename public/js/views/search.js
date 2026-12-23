@@ -384,7 +384,7 @@ export function searchView(ctx) {
 
     const activeGrid = createGrid({
       fetchPage: (page) => api.posts({ tags: buildTags(value), page, limit: 75, mode: 'extended' }),
-      onOpen: (index) => app.openViewer(activeGrid, index, { key }),
+      onOpen: (index) => app.openPost(activeGrid, index, { key }),
       queryKey: key,
       emptyTitle: 'No posts found',
       emptyText: 'Try removing a tag or adjusting your filters.',

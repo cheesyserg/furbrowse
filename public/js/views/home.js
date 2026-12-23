@@ -124,7 +124,7 @@ export function homeView() {
 
     grid = createGrid({
       fetchPage,
-      onOpen: (index) => app.openViewer(grid, index, { key }),
+      onOpen: (index) => app.openPost(grid, index, { key }),
       queryKey: key,
       emptyTitle,
       emptyText,
@@ -157,7 +157,7 @@ export function homeView() {
   async function random() {
     try {
       const post = await api.random(buildTags(''));
-      if (post && post.id) app.openViewer({ getItems: () => [post], loadMore: async () => {}, done: true }, 0);
+      if (post && post.id) app.openPost({ getItems: () => [post], loadMore: async () => {}, done: true }, 0);
       else toast('No random post found', 'error');
     } catch (err) {
       toast(err.message, 'error');

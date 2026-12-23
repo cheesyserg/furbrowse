@@ -47,7 +47,7 @@ export function exploreView() {
           onclick: async () => {
             try {
               const post = await api.random(buildTags(''));
-              if (post && post.id) app.openViewer({ getItems: () => [post], loadMore: async () => {}, done: true }, 0);
+              if (post && post.id) app.openPost({ getItems: () => [post], loadMore: async () => {}, done: true }, 0);
               else toast('No random post found', 'error');
             } catch (err) {
               toast(err.message, 'error');
@@ -74,7 +74,7 @@ export function exploreView() {
     const key = `popular:${store.settings.host}:${scale}`;
     grid = createGrid({
       fetchPage: () => api.popular(scale),
-      onOpen: (index) => app.openViewer(grid, index, { key }),
+      onOpen: (index) => app.openPost(grid, index, { key }),
       queryKey: key,
       emptyTitle: 'Nothing popular yet',
       emptyText: 'Check back later, or try another time range.',

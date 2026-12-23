@@ -13,6 +13,7 @@ import { bookmarksView } from './views/bookmarks.js';
 import { poolsView, poolView } from './views/pools.js';
 import { settingsView } from './views/settings.js';
 import { createViewer } from './components/viewer.js';
+import { openPostView } from './components/post.js';
 
 const VIEWS = {
   home: homeView,
@@ -265,6 +266,30 @@ app.openViewer = function openViewer(source, index = 0, options = {}) {
     onClose: (info) => {
       if (live && typeof source.refreshSeen === 'function') source.refreshSeen();
       if (options.onClose) options.onClose(info);
+    },
+  });
+};
+
+app.openPost = function openPost(source, index = 0, options = {}) {
+  const live = source && typeof source.getItems === 'function';
+  const items = live ? source.getItems() : source;
+  if (!items || !items.length) {
+    toast('No post to show', 'error');
+    return null;
+  }
+  const at = Math.max(0, Math.min(Number(index) || 0, items.length - 1));
+  const post = items[at];
+  if (!post) {
+    toast('No post to show', 'error');
+    return null;
+  }
+  return openPostView({
+    post,
+    source: live ? source : null,
+    index: at,
+    onClose: () => {
+      if (live && typeof source.refreshSeen === 'function') source.refreshSeen();
+      if (options.onClose) options.onClose();
     },
   });
 };

@@ -5,6 +5,7 @@ export const app = {
   setHeader() {},
   refresh() {},
   openViewer() {},
+  openPost() {},
   openSinglePost() {},
   deferredPrompt: null,
 };

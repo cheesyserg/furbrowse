@@ -75,7 +75,7 @@ export function bookmarksView() {
     const key = `favorites:${store.settings.host}`;
     grid = createGrid({
       fetchPage: (page) => api.favorites({ page, limit: 75 }),
-      onOpen: (index) => app.openViewer(grid, index, { key }),
+      onOpen: (index) => app.openPost(grid, index, { key }),
       queryKey: key,
       emptyTitle: 'No favorites yet',
       emptyText: 'Posts you favorite will show up here.',

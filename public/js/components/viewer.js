@@ -59,6 +59,20 @@ function isMp4(url) {
   return /\.(mp4|m4v|mov)(\?|$)/i.test(String(url || ''));
 }
 
+function isVideoFile(url) {
+  return /\.(mp4|m4v|mov|webm)(\?|$)/i.test(String(url || ''));
+}
+
+/** `files.*` entries are either a URL string or an object with `.url`. */
+function entryUrl(entry) {
+  if (!entry) return '';
+  return typeof entry === 'string' ? entry : entry.url || '';
+}
+
+function unique(list) {
+  return Array.from(new Set(list.filter(Boolean)));
+}
+
 /**
  * Order candidates so the most widely decodable format wins.
  *
@@ -111,22 +125,38 @@ function mediaFor(post) {
   // e6 transcodes WebM originals to H.264: `variants.mp4` is the full-quality
   // alternate, `samples.*` are the smaller versions.
   const variantMp4 = f.video?.variants?.mp4?.url || '';
-  const sample720 = f.video?.samples?.['720p']?.url || '';
-  const sample480 = f.video?.samples?.['480p']?.url || '';
+  const variantWebm = f.video?.variants?.webm?.url || '';
+  // Sample keys ("480p", "720p", …) are not fixed, so read them generically
+  // instead of hardcoding two names that may not exist on a given post.
+  const samples = Object.entries(f.video?.samples || {})
+    .map(([label, entry]) => ({
+      url: entryUrl(entry),
+      height: Number(entry?.height) || parseInt(label, 10) || 0,
+    }))
+    .filter((s) => s.url)
+    .sort((a, b) => b.height - a.height);
+  const bestSample = samples[0]?.url || '';
+  const smallestSample = samples[samples.length - 1]?.url || '';
+  // `files.sample` is a still for most posts, but for some videos it is the
+  // actual video sample; only use it when it really is a video file.
+  const genericSample = isVideoFile(entryUrl(f.sample)) ? entryUrl(f.sample) : '';
 
   const isVideo =
     ['webm', 'mp4', 'm4v', 'mov'].includes(ext) || f.video?.has === true;
 
   if (isVideo) {
-    const preferOriginals = [
-      fileOriginal,
-      videoOriginal,
-      variantMp4,
-      sample720,
-      sample480,
-    ];
-    const preferSmall = [sample480, sample720, variantMp4, videoOriginal, fileOriginal];
-    const preferMid = [variantMp4, sample720, sample480, videoOriginal, fileOriginal];
+    const originals = unique([videoOriginal, fileOriginal]);
+    const variants = unique([variantMp4, variantWebm]);
+    const everything = unique([
+      ...originals,
+      ...variants,
+      ...samples.map((s) => s.url),
+      genericSample,
+    ]);
+
+    const preferOriginals = [...originals, ...variants, bestSample, smallestSample];
+    const preferSmall = [smallestSample, bestSample, ...variants, ...originals];
+    const preferMid = [variantMp4, bestSample, smallestSample, ...variants, ...originals];
 
     let pick;
     if (quality === 'original') pick = firstPlayable(preferOriginals);
@@ -134,22 +164,22 @@ function mediaFor(post) {
     else pick = firstPlayable(preferMid);
 
     // Absolute last resort: anything at all, so a post still shows something.
-    const src =
-      pick ||
-      [variantMp4, sample720, sample480, fileOriginal, videoOriginal].find(Boolean) ||
-      '';
+    const src = pick || preferDecodable(everything)[0] || '';
 
     // The higher-quality source offered when the user zooms / goes fullscreen.
     // It must also be decodable, or Safari gets a dead end.
-    const fullCandidates = [videoOriginal, fileOriginal, variantMp4, sample720];
+    const fullCandidates = [...originals, variantMp4, bestSample];
     const full = firstPlayable(fullCandidates.filter((u) => u && u !== src)) || '';
 
     return {
       kind: 'video',
       src,
-      poster: f.sample?.webp || f.sample?.jpg || f.preview?.webp || '',
+      poster: f.sample?.webp || f.sample?.jpg || f.preview?.webp || f.preview?.jpg || '',
       full,
       fullKind: 'video',
+      // Everything the error handler may retry, best first. Deduped, because
+      // retrying a URL that already failed is exactly what used to loop.
+      candidates: unique([src, ...preferDecodable(everything)]),
     };
   }
 
@@ -390,14 +420,14 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
 
     const commentBtn = el(
       'button',
-      { class: 'va', type: 'button', 'aria-label': 'Comments', onclick: () => openDetails(post, 'comments', close) },
+      { class: 'va', type: 'button', 'aria-label': 'Comments', onclick: () => openDetails(post, 'comments') },
       icon('comment'),
       el('span', { class: 'va-label' }, formatCount(stats.comment_count || 0))
     );
 
     const infoBtn = el(
       'button',
-      { class: 'va', type: 'button', 'aria-label': 'Details', onclick: () => openDetails(post, 'info', close) },
+      { class: 'va', type: 'button', 'aria-label': 'Details', onclick: () => openDetails(post, 'info') },
       icon('info'),
       el('span', { class: 'va-label' }, 'Info')
     );
@@ -523,41 +553,118 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
         muted: '',
       });
       videoEl.muted = true;
+
+      // Ordered, deduplicated sources. `tried` makes retries strictly
+      // forward-only: the old handler could bounce between two failing URLs
+      // forever, which looked like a black frame with a spinner that never
+      // went away.
+      const queue = unique([media.src, ...(media.candidates || [])]);
+      const tried = new Set();
+      let tornDown = false;
+      let failed = false;
+      let wantsPlay = false;
+      let stallTimer = 0;
+
+      const clearStall = () => {
+        if (stallTimer) clearTimeout(stallTimer);
+        stallTimer = 0;
+      };
+
+      const retryNext = () => {
+        for (const url of queue) {
+          if (tried.has(url)) continue;
+          tried.add(url);
+          videoEl.src = url;
+          videoEl.load();
+          if (wantsPlay) armStall();
+          return true;
+        }
+        return false;
+      };
+
+      const clearLoading = () => {
+        clearStall();
+        loading.remove();
+      };
+
+      const fail = (message) => {
+        failed = true;
+        wantsPlay = false;
+        clearStall();
+        loading.remove();
+        scroll.querySelector('.video-glyph')?.remove();
+        videoEl.hidden = true;
+        fallbackImage();
+        showError(message);
+      };
+
+      // Only armed while playback was actually requested: a paused video with
+      // `preload=metadata` legitimately never reaches readyState 3.
+      const armStall = () => {
+        clearStall();
+        stallTimer = setTimeout(() => {
+          if (tornDown || failed || videoEl.readyState >= 3 || !videoEl.paused) return;
+          if (!retryNext()) fail('This video is taking too long to load. Try the original.');
+        }, 20_000);
+      };
+
+      const requestPlay = () => {
+        if (tornDown || failed) return;
+        wantsPlay = true;
+        const p = videoEl.play();
+        if (p && p.catch) p.catch(() => {});
+        armStall();
+      };
+
+      tried.add(media.src);
       videoEl.src = media.src;
 
-      const clearLoading = () => loading.remove();
+      if (!media.src) {
+        fail('No playable video source was found for this post.');
+        return {
+          slide,
+          videoEl,
+          post,
+          cleanup() {
+            tornDown = true;
+            clearStall();
+          },
+        };
+      }
+
+      videoEl.addEventListener('loadedmetadata', clearLoading);
       videoEl.addEventListener('loadeddata', clearLoading);
       videoEl.addEventListener('canplay', clearLoading);
-
-      videoEl.addEventListener('error', () => {
-        // Report the real reason, and offer the alternate when one exists so a
-        // codec problem is recoverable instead of a dead slide.
-        const code = videoEl.error?.code;
-        const fallbackUrl = firstPlayable(
-          [
-            post.files?.video?.variants?.mp4?.url,
-            post.files?.video?.samples?.['720p']?.url,
-            post.files?.video?.samples?.['480p']?.url,
-            post.files?.original?.url,
-          ].filter((u) => u && u !== videoEl.src)
-        );
-        if (fallbackUrl) {
-          videoEl.src = fallbackUrl;
-          videoEl.load();
-          return;
-        }
-        loading.remove();
-        showError(
-          code === 4
-            ? 'This video format is not supported by your browser.'
-            : 'This video could not be played.'
-        );
+      videoEl.addEventListener('playing', () => {
+        wantsPlay = false;
+        clearLoading();
+      });
+      videoEl.addEventListener('pause', () => {
+        if (tornDown) return;
+        wantsPlay = false;
+        clearStall();
       });
 
-      // A stalled network can leave the spinner forever; give up gracefully.
-      setTimeout(() => {
-        if (videoEl.readyState >= 2) clearLoading();
-      }, 8000);
+      videoEl.addEventListener('error', () => {
+        if (tornDown) return;
+        // Retry an alternate source before giving up. Many posts carry both a
+        // WebM original and an H.264 MP4 alternate, and one dead URL should
+        // not make the whole post look broken.
+        if (retryNext()) return;
+        const code = videoEl.error?.code;
+        const failed = videoEl.currentSrc || videoEl.src;
+        fail(
+          code === 4
+            ? isWebm(failed) && canPlay('video/webm; codecs="vp9"') === '' && canPlay('video/webm') === ''
+              ? 'This video is only available in WebM, which your browser cannot play.'
+              : 'This video format is not supported by your browser.'
+            : code === 3
+              ? 'This video is corrupted or incomplete.'
+              : code === 2
+                ? 'The video stopped loading. Check your connection.'
+                : 'This video could not be played.'
+        );
+      });
 
       scroll.append(videoEl);
 
@@ -565,7 +672,7 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
       // present for scrubbing, but its hit area is small on a phone, so the
       // whole frame acts as a play/pause target.
       //
-      // Listening on the wrapper (not the video) is what makes this reliable:
+      // Listening on the video (not the wrapper) is what makes this reliable:
       // iOS hands taps on the native control surface to the system player, and
       // `offsetY` on the video element is not trustworthy there.
       videoEl.addEventListener('click', (event) => {
@@ -573,17 +680,9 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
         const rect = videoEl.getBoundingClientRect();
         const nearControls = event.clientY > rect.bottom - 44;
         if (nearControls) return;
-        togglePlayback();
+        if (videoEl.paused) requestPlay();
+        else videoEl.pause();
       });
-
-      function togglePlayback() {
-        if (videoEl.paused) {
-          const p = videoEl.play();
-          if (p && p.catch) p.catch(() => {});
-        } else {
-          videoEl.pause();
-        }
-      }
 
       videoEl.addEventListener('play', () => {
         videoEl.classList.remove('paused');
@@ -599,13 +698,18 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
       const playGlyph = el('div', { class: 'video-glyph', 'aria-hidden': 'true' }, icon('play'));
       scroll.append(playGlyph);
       const syncGlyph = () => {
-        // Only show the glyph once the video has something to show; before that
-        // the loading spinner owns the slide.
-        const ready = videoEl.readyState >= 2;
-        playGlyph.style.display = ready && videoEl.paused ? '' : 'none';
+        if (failed) {
+          playGlyph.style.display = 'none';
+          return;
+        }
+        // `readyState >= 1` means metadata is in: the poster is visible and the
+        // spinner no longer owns the slide. Waiting for >= 2 left paused videos
+        // spinning forever.
+        playGlyph.style.display = videoEl.readyState >= 1 && videoEl.paused ? '' : 'none';
       };
       videoEl.addEventListener('play', syncGlyph);
       videoEl.addEventListener('pause', syncGlyph);
+      videoEl.addEventListener('loadedmetadata', syncGlyph);
       videoEl.addEventListener('loadeddata', syncGlyph);
       videoEl.addEventListener('canplay', syncGlyph);
       // A video with autoplay disabled starts paused with no event, so paint
@@ -613,14 +717,20 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
       syncGlyph();
 
       if (store.settings.autoplayVideo) {
-        const attempt = () => {
-          const p = videoEl.play();
-          if (p && p.catch) p.catch(() => {/* user can tap to play */});
-        };
         // Start once metadata exists; calling earlier is ignored by iOS.
-        if (videoEl.readyState >= 1) attempt();
-        else videoEl.addEventListener('loadedmetadata', attempt, { once: true });
+        if (videoEl.readyState >= 1) requestPlay();
+        else videoEl.addEventListener('loadedmetadata', requestPlay, { once: true });
       }
+
+      return {
+        slide,
+        videoEl,
+        post,
+        cleanup() {
+          tornDown = true;
+          clearStall();
+        },
+      };
     } else {
       const img = el('img', { alt: `Post ${post.id}`, draggable: 'false', decoding: 'async' });
       img.src = media.src;
@@ -949,6 +1059,10 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
     if (!built) return;
     if (built.videoEl) {
       try {
+        // Stop retry/timer callbacks before detaching the source, otherwise
+        // `load()` can fire an error that starts a fresh download on a slide
+        // that is already gone.
+        built.cleanup?.();
         built.videoEl.pause();
         // Detach the source so the decoder buffer is released immediately.
         built.videoEl.removeAttribute('src');
@@ -1388,7 +1502,7 @@ export function createViewer({ source, items, startIndex = 0, onChange = null, o
   };
 }
 
-function openDetails(post, tab = 'info', closeViewer = null) {
+function openDetails(post, tab = 'info') {
   return openSheet({
     title: `Post #${post.id}`,
     body(bodyEl, closeSheet) {
@@ -1400,31 +1514,18 @@ function openDetails(post, tab = 'info', closeViewer = null) {
       const content = el('div');
       bodyEl.append(tabs, content);
 
-      // Leaving the sheet (e.g. tapping a tag) closes both sheet and viewer.
-      const ctx = {
-        close: () => {
-          closeSheet();
-          if (closeViewer) closeViewer();
-        },
-      };
-
       function select(name) {
         for (const btn of tabs.children) btn.classList.toggle('active', btn === (name === 'info' ? infoTab : commentsTab));
         clear(content);
-        if (name === 'info') content.append(renderInfo(post, ctx));
+        if (name === 'info') content.append(renderInfo(post));
         else content.append(renderComments(post));
       }
       select(tab);
-      return ctx;
     },
   });
 }
 
-export function renderInfo(post, ctx = null) {
-  const leave = (fn) => {
-    if (ctx && typeof ctx.close === 'function') ctx.close();
-    fn();
-  };
+export function renderInfo(post) {
   const wrap = el('div', { class: 'col', style: { gap: '16px' } });
   const stats = post.stats || {};
   const score = stats.score || {};
@@ -1511,7 +1612,7 @@ export function renderInfo(post, ctx = null) {
             {
               class: 'tag ' + key,
               type: 'button',
-              onclick: () => leave(() => app.navigate({ name: 'search', params: { q: tag } })),
+              onclick: () => app.navigate({ name: 'search', params: { q: tag } }),
             },
             tag
           )
@@ -1533,7 +1634,7 @@ export function renderInfo(post, ctx = null) {
           {
             class: 'pill primary',
             type: 'button',
-            onclick: () => leave(() => app.navigate({ name: 'pool', params: { id: poolId } })),
+            onclick: () => app.navigate({ name: 'pool', params: { id: poolId } }),
           },
           'Pool #' + poolId
         )

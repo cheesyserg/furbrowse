@@ -34,6 +34,15 @@ const CORE = [
   './js/lib/modal.js',
   './js/lib/platform.js',
   './js/lib/query.js',
+  './js/components/grid.js',
+  './js/components/post.js',
+  './js/components/viewer.js',
+  './js/views/home.js',
+  './js/views/search.js',
+  './js/views/explore.js',
+  './js/views/bookmarks.js',
+  './js/views/pools.js',
+  './js/views/settings.js',
 ];
 
 self.addEventListener('install', (event) => {
@@ -125,7 +134,11 @@ self.addEventListener('fetch', (event) => {
   }
 
   if (url.hostname === 'static1.e621.net' || url.hostname === 'static1.e926.net') {
-    if (request.destination === 'image' || request.destination === 'video') {
+    // Images only. Video is fetched with Range requests, and caching a partial
+    // (206) response poisons playback: every later request for that file gets
+    // a truncated body from the cache and the video never plays. The browser's
+    // own HTTP cache handles media ranges correctly, so leave video alone.
+    if (request.destination === 'image') {
       event.respondWith(cacheFirst(request, MEDIA_CACHE));
     }
     return;
