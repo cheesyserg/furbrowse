@@ -36,6 +36,44 @@ function pullTransform(root, distance) {
   root.style.opacity = String(1 - progress * 0.3);
 }
 
+/** Animate a released pull: minimize past the threshold, otherwise spring back. */
+function settlePull({ root, dy, startedAt, onDismiss, isClosed }) {
+  const velocity = dy / Math.max(1, Date.now() - startedAt);
+  root.style.transition = 'transform .24s cubic-bezier(.22,.8,.28,1), opacity .24s ease, border-radius .24s ease';
+
+  if (dy > PULL_THRESHOLD || (dy > 60 && velocity > 0.6)) {
+    root.style.transform = `translate3d(0, ${Math.max(window.innerHeight, 400)}px, 0) scale(.72)`;
+    root.style.borderRadius = '26px';
+    root.style.opacity = '0';
+    root.style.pointerEvents = 'none';
+    setTimeout(() => {
+      if (!isClosed()) onDismiss();
+    }, 220);
+    return;
+  }
+
+  root.style.transform = '';
+  root.style.borderRadius = '';
+  root.style.opacity = '';
+  setTimeout(() => {
+    root.style.transition = '';
+    root.style.transformOrigin = '';
+  }, 250);
+}
+
+/** Click that follows a drag is not a tap on whatever was under the finger. */
+function guardClicks(root, isSuppressed) {
+  root.addEventListener(
+    'click',
+    (event) => {
+      if (!isSuppressed()) return;
+      event.preventDefault();
+      event.stopPropagation();
+    },
+    true
+  );
+}
+
 /**
  * Pull a non-scrolling handle downward to dismiss its overlay.
  *
@@ -80,47 +118,140 @@ function attachPullToDismiss({ root, target, onDismiss, isClosed }) {
     start = null;
     if (!gesture.active) return;
 
-    // The click that follows a drag is not a tap on the bar's buttons.
     suppressClick = true;
     setTimeout(() => {
       suppressClick = false;
     }, 350);
 
-    const velocity = gesture.dy / Math.max(1, Date.now() - gesture.time);
-    root.style.transition = 'transform .24s cubic-bezier(.22,.8,.28,1), opacity .24s ease, border-radius .24s ease';
+    settlePull({ root, dy: gesture.dy, startedAt: gesture.time, onDismiss, isClosed });
+  };
 
-    if (gesture.dy > PULL_THRESHOLD || (gesture.dy > 60 && velocity > 0.6)) {
-      root.style.transform = `translate3d(0, ${Math.max(window.innerHeight, 400)}px, 0) scale(.72)`;
-      root.style.borderRadius = '26px';
-      root.style.opacity = '0';
-      root.style.pointerEvents = 'none';
-      setTimeout(() => {
-        if (!isClosed()) onDismiss();
-      }, 220);
-      return;
-    }
+  target.addEventListener('pointerup', finish);
+  target.addEventListener('pointercancel', finish);
+  guardClicks(root, () => suppressClick);
+}
 
+/**
+ * Pull the scrollable content down to dismiss, but only while it is scrolled
+ * to the very top. Touch needs `touchmove` with `preventDefault` here: the
+ * container is genuinely scrollable, so `touch-action: none` would kill normal
+ * scrolling and pointer events get cancelled by the browser's pan.
+ */
+function attachScrollPull({ root, scroller, onDismiss, isClosed }) {
+  let start = null;
+  let pulling = false;
+  let suppressClick = false;
+
+  const begin = (x, y) => {
+    start = { x, y, time: Date.now(), dy: 0, axis: null };
+    pulling = false;
+  };
+
+  const cancel = () => {
+    start = null;
+    if (!pulling) return;
+    pulling = false;
+    root.style.transition = 'transform .2s ease, opacity .2s ease, border-radius .2s ease';
     root.style.transform = '';
     root.style.borderRadius = '';
     root.style.opacity = '';
     setTimeout(() => {
       root.style.transition = '';
       root.style.transformOrigin = '';
-    }, 250);
+    }, 220);
   };
 
-  target.addEventListener('pointerup', finish);
-  target.addEventListener('pointercancel', finish);
+  /** @returns {'ignore'|'pull'|'wait'} */
+  const track = (x, y) => {
+    if (!start) return 'ignore';
+    const dx = x - start.x;
+    const dy = y - start.y;
+    if (!start.axis) {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return 'wait';
+      start.axis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
+      // Pulling only makes sense downward from the very top; anything else
+      // stays a normal scroll.
+      if (start.axis !== 'y' || dy <= 0 || scroller.scrollTop > 0) {
+        start = null;
+        return 'ignore';
+      }
+      pulling = true;
+      root.style.transition = 'none';
+      root.style.transformOrigin = '50% 100%';
+    }
+    if (!pulling) return 'ignore';
+    if (scroller.scrollTop > 0) {
+      cancel();
+      return 'ignore';
+    }
+    start.dy = Math.max(0, dy);
+    pullTransform(root, start.dy);
+    return 'pull';
+  };
 
-  root.addEventListener(
-    'click',
+  const finish = () => {
+    if (!start) return;
+    const gesture = start;
+    start = null;
+    if (!pulling) return;
+    pulling = false;
+    suppressClick = true;
+    setTimeout(() => {
+      suppressClick = false;
+    }, 350);
+    settlePull({ root, dy: gesture.dy, startedAt: gesture.time, onDismiss, isClosed });
+  };
+
+  scroller.addEventListener(
+    'touchstart',
     (event) => {
-      if (!suppressClick) return;
-      event.preventDefault();
-      event.stopPropagation();
+      if (event.touches.length !== 1) {
+        cancel();
+        return;
+      }
+      const touch = event.touches[0];
+      begin(touch.clientX, touch.clientY);
     },
-    true
+    { passive: true }
   );
+
+  scroller.addEventListener(
+    'touchmove',
+    (event) => {
+      if (event.touches.length !== 1) {
+        cancel();
+        return;
+      }
+      if (!start) return;
+      const touch = event.touches[0];
+      if (track(touch.clientX, touch.clientY) === 'pull') {
+        // At the top, a downward move belongs to the dismiss gesture.
+        event.preventDefault();
+      }
+    },
+    { passive: false }
+  );
+
+  scroller.addEventListener('touchend', finish);
+  scroller.addEventListener('touchcancel', cancel);
+
+  // Mouse/pen path for the same area (no touch-action conflict there).
+  scroller.addEventListener('pointerdown', (event) => {
+    if (event.pointerType !== 'mouse' || event.button !== 0) return;
+    begin(event.clientX, event.clientY);
+  });
+  scroller.addEventListener('pointermove', (event) => {
+    if (!start || event.pointerType !== 'mouse') return;
+    if (track(event.clientX, event.clientY) === 'pull') event.preventDefault();
+  });
+  scroller.addEventListener('pointerup', (event) => {
+    if (event.pointerType === 'mouse') finish();
+  });
+  scroller.addEventListener('pointercancel', (event) => {
+    if (event.pointerType === 'mouse') finish();
+  });
+
+  guardClicks(root, () => suppressClick);
 }
 
 /**
@@ -294,6 +425,7 @@ export function openPostView({ post: initialPost, source = null, index = 0, onCl
   document.getElementById('overlays').append(root);
   lockBody();
   attachPullToDismiss({ root, target: topArea, onDismiss: close, isClosed: () => closed });
+  attachScrollPull({ root, scroller: scroll, onDismiss: close, isClosed: () => closed });
   // History-aware: back / edge-swipe closes this view just like the viewer.
   handle = openModal({ destroy: teardown });
   document.addEventListener('keydown', onKey);
